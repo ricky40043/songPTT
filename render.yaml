@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: song-ppt-generator
+    env: docker
+    plan: free # Change if needed
+    region: singapore # Asia-East-1 alternative
+    numInstances: 1
+    envVars:
+      - key: PORT
+        value: 5000
