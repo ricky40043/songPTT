@@ -304,19 +304,18 @@ def _append_section(slides, sections, label, count, extra_text=""):
         log.warning('      section (%s) not found — skipped', label)
         return
     lyrics = sections[label]
-    slide_groups = _split_to_slides(lyrics)
+    slide_groups = [list(g) for g in _split_to_slides(lyrics)]
     if not slide_groups:
         return
-        
-    first_group = list(slide_groups[0])
+
     if extra_text and GENDER_RE.match(extra_text.strip()):
-        first_group.append(extra_text)
-        
+        for g in slide_groups:
+            g.append(extra_text)
+
     log.debug('      → (%s) ×%d = %d slides each', label, count, len(slide_groups))
     for c in range(count):
-        for i, group in enumerate(slide_groups):
-            act_group = first_group if (i == 0) else group
-            slides.append({'lines': act_group, 'blank': False,
+        for group in slide_groups:
+            slides.append({'lines': group, 'blank': False,
                            'label': label, 'repeat_in_song': count})
 
 
