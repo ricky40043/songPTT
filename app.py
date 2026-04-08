@@ -702,7 +702,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei
 .slide-grid{display:grid;grid-template-columns:repeat(auto-fill,240px);gap:14px}
 
 .slide-thumb-wrap{display:flex;flex-direction:column;gap:4px}
-.slide-num-label{font-size:.65rem;color:#444;text-align:center}
+.slide-num-label{font-size:.65rem;color:#444;text-align:center;display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap}
+.slide-edited-label{color:#9a7fd4}
+.slide-reset-btn{font-size:.6rem;padding:1px 5px;background:#3a2e5a;color:#c4b0ff;border:1px solid #5a3fa0;border-radius:3px;cursor:pointer;white-space:nowrap}
+.slide-reset-btn:hover{background:#5a3fa0;color:#fff}
 
 /* Scale-trick PPT card:
    .ppt-outer = actual display container (proper 16:9 aspect ratio)
@@ -952,6 +955,35 @@ parseBtn.addEventListener('click', async () => {
     parseBtn.disabled = false;
   }
 });
+
+// ═══════════════════════════════════════════════
+//  Stage 2: Reset single edited slide
+// ═══════════════════════════════════════════════
+async function resetSlide(slideIdx) {
+  collectSongsFromDOM();
+  const s = slides[slideIdx];
+  const si = s.song_idx;
+  const ssi = s.song_slide_idx;
+  try {
+    const res = await fetch('/regenerate', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({songs})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '錯誤');
+    const newSlidesForSong = data.slides.filter(ns => ns.song_idx === si);
+    const newSlide = newSlidesForSong[ssi] !== undefined
+      ? newSlidesForSong[ssi]
+      : newSlidesForSong[newSlidesForSong.length - 1];
+    if (newSlide) {
+      slides[slideIdx] = newSlide;
+      renderFullPreview();
+    }
+  } catch(e) {
+    alert('錯誤：' + e.message);
+  }
+}
 
 // ═══════════════════════════════════════════════
 //  Stage 2: Regenerate
@@ -1206,7 +1238,11 @@ function renderFullPreview() {
 
     const numLabel = document.createElement('div');
     numLabel.className = 'slide-num-label';
-    numLabel.textContent = i + 1 + (s.edited ? ' (已手動修改)' : '');
+    if (s.edited) {
+      numLabel.innerHTML = `${i + 1} <span class="slide-edited-label">(已手動修改)</span> <button class="slide-reset-btn" onclick="event.stopPropagation();resetSlide(${i})" title="重置為段落內容">↺ 重置</button>`;
+    } else {
+      numLabel.textContent = i + 1;
+    }
 
     const outer = document.createElement('div');
     outer.className = 'ppt-outer';
@@ -1366,11 +1402,15 @@ def _songs_to_frontend(songs_raw):
 def _expand_songs_fe(songs_fe):
     """Expand frontend songs format → merged slides list."""
     all_slides = []
-    for song in songs_fe:
+    for song_idx, song in enumerate(songs_fe):
         sections = {s['label']: s['lines'] for s in song['sections_list']}
         expanded = expand_formula(sections, song['order_line'])
         if expanded:
-            all_slides.extend(merge_consecutive(expanded))
+            merged = merge_consecutive(expanded)
+            for song_slide_idx, slide in enumerate(merged):
+                slide['song_idx'] = song_idx
+                slide['song_slide_idx'] = song_slide_idx
+            all_slides.extend(merged)
     return all_slides
 
 
