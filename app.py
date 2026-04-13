@@ -869,7 +869,7 @@ text-align:center;line-height:1.2;width:100%}
     <h2>歌詞 PPT 產生器</h2>
     <p>上傳含 (A)(B)… 段落與順序公式的 DOC / DOCX</p>
 <div class="drop-zone" id="dropZone">
-<input type="file" id="fileInput" accept=".doc,.docx" multiple>
+<input type="file" id="fileInput" accept=".doc,.docx">
 <div class="drop-icon" style="font-size:2rem;margin-bottom:8px">📄</div>
 <div class="drop-label">拖曳 1-3 個檔案，或
 <span onclick="document.getElementById('fileInput').click()">點此選擇</span>
@@ -1033,54 +1033,29 @@ const fileChosen= document.getElementById('fileChosen');
 const parseBtn = document.getElementById('parseBtn');
 const s1Status = document.getElementById('s1Status');
 
-// Support multiple files
-let selectedFiles = [];
+fileInput.addEventListener('change', e => { if (e.target.files[0]) setFile(e.target.files[0]); });
 
-dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('over'); });
-dropZone.addEventListener('dragleave', () => dropZone.classList.remove('over'));
-dropZone.addEventListener('drop', e => {
-  e.preventDefault(); dropZone.classList.remove('over');
-  if (e.dataTransfer.files.length > 0) setFiles(e.dataTransfer.files);
-});
-fileInput.addEventListener('change', e => { if (e.target.files.length > 0) setFiles(e.target.files); });
-
-function setFiles(files) {
-  const fileArray = Array.from(files).slice(0, 3); // Max 3 files
-  const invalidFiles = fileArray.filter(f => !f.name.match(/\\.(doc|docx)$/i));
-
-  if (invalidFiles.length > 0) {
+function setFile(f) {
+  if (!f.name.match(/\\.(doc|docx)$/i)) {
     s1Status.className = 's1-status err';
-    s1Status.textContent = '所有檔案必須是 .doc 或 .docx 格式';
+    s1Status.textContent = '請選 .doc 或 .docx';
     return;
   }
-
-  if (fileArray.length === 0) {
-    s1Status.className = 's1-status err';
-    s1Status.textContent = '請選擇至少一個檔案';
-    return;
-  }
-
-  selectedFiles = fileArray;
-  originalFile = fileArray[0]; // Keep first file for download naming
-
-  if (fileArray.length === 1) {
-    fileChosen.textContent = fileArray[0].name;
-  } else {
-    fileChosen.innerHTML = `已選擇 ${fileArray.length} 個檔案：<br>${fileArray.map(f => f.name).join('<br>')}`;
-  }
+  originalFile = f;
+  fileChosen.textContent = f.name;
   parseBtn.disabled = false;
   s1Status.textContent = '';
 }
 
 parseBtn.addEventListener('click', async () => {
-  if (selectedFiles.length === 0) return;
+  if (!originalFile) return;
   parseBtn.disabled = true;
   s1Status.className = 's1-status';
   s1Status.innerHTML = '<span class="spin"></span>解析中…';
   try {
     const fd = new FormData();
-    selectedFiles.forEach(f => fd.append('files', f));
-    const res = await fetch('/parse-multiple', { method:'POST', body:fd });
+    fd.append('file', originalFile);
+    const res = await fetch('/parse', { method:'POST', body:fd });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '錯誤');
     songs = data.songs;
