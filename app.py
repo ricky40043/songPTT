@@ -19,6 +19,10 @@ log = logging.getLogger('song-ppt')
 
 app = Flask(__name__)
 TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), 'template.pptx')
+TEMPLATE_LIME_PATH = os.path.join(os.path.dirname(__file__), 'template-lime.pptx')
+
+# In-memory storage for user uploaded custom templates
+user_templates = {}
 
 # ─────────────────────────── File reading ────────────────────────────
 
@@ -103,6 +107,88 @@ def read_lines(file_bytes, filename):
     return lines
 
 
+# ─────────────────────────── Error Analysis ──────────────────────────
+
+class ParseError(ValueError):
+    """Custom parse error with line number and context information."""
+    def __init__(self, message, line_no=None, line_content=None, suggestion=None):
+        self.line_no = line_no
+        self.line_content = line_content
+        self.suggestion = suggestion
+        full_msg = message
+        if line_no is not None:
+            full_msg = f"第 {line_no} 行: {message}"
+        if line_content:
+            full_msg += f"\n   內容: {repr(line_content[:80])}"
+        if suggestion:
+            full_msg += f"\n 💡 {suggestion}"
+        super().__init__(full_msg)
+
+
+def _format_lines_preview(lines, start, end, context=3):
+    """Generate a preview of lines around the error location."""
+    result = []
+    result.append("\n📄 文件預覽（錯誤附近）：")
+    result.append("─" * 60)
+    for i in range(max(0, start - context), min(len(lines), end + context)):
+        marker = ">>> " if start <= i < end else "    "
+        line_text = lines[i] if lines[i].strip() else "(空白行)"
+        result.append(f"{marker}{i+1:3d}: {line_text[:55]}")
+    result.append("─" * 60)
+    return "\n".join(result)
+
+
+def _analyze_no_songs_found(lines):
+    """Analyze why no songs were found and provide helpful suggestions."""
+    if not lines:
+        return "文件似乎是空的，沒有找到任何內容。"
+
+    non_empty_lines = [i for i, l in enumerate(lines) if l.strip()]
+    if not non_empty_lines:
+        return "文件只包含空白行，沒有實際內容。"
+
+    # Check for common mistakes
+    has_parentheses = any(re.search(r'[（(]', l) for l in lines[:50])
+    has_colon_labels = any(re.match(r'^[A-Za-zＡ-Ｚａ-ｚ]\s*[:：]', l) for l in lines[:50])
+    has_brackets = any(re.search(r'\[[A-Za-z]\]', l) for l in lines[:50])
+
+    analysis = []
+    analysis.append(f"已讀取 {len(lines)} 行，其中 {len(non_empty_lines)} 行有內容。")
+    analysis.append("但無法識別為歌曲格式。\n")
+
+    if has_brackets:
+        analysis.append("⚠️ 發現方括號 [A] [B]，請改為圓括號 (A) (B)")
+    elif has_parentheses:
+        analysis.append("⚠️ 發現括號，但格式可能不正確。請確認使用 (A)、(B) 格式")
+    elif has_colon_labels:
+        analysis.append("⚠️ 發現 A: B: 標籤，但目前只支援 (A)、(B) 格式")
+    else:
+        analysis.append("⚠️ 找不到任何段落標記。歌曲需要有 (A)、(B) 等段落標記")
+
+    return "\n".join(analysis)
+
+
+CORRECT_FORMAT_EXAMPLE = """
+✅ 正確格式範例：
+
+我的歌名
+(A)
+這是主歌第一段
+主歌第二行
+(B)
+這是副歌第一段
+副歌第二行
+==============================
+A*2 + B*4 + 間奏
+
+格式說明：
+1. 段落標記：(A)、(B)、(C)... 使用半形或全形括號都可以
+2. 歌詞：每行一句，用 | 符號可在同一張投影片換行
+3. 分隔線：五個以上 = 或 - 符號分隔歌曲
+4. 順序公式：在最後一行寫入順序，如 A*2 + B*4 + 間奏
+"""
+
+
 # ─────────────────────────── Section parsing ─────────────────────────
 
 # Matches section headers like: (A), （B）, (AB), (A) 14s …（全形半形括號都支援）
@@ -145,9 +231,18 @@ def parse_songs(lines):
     for i, block in enumerate(blocks):
         song = parse_single_song(block)
         if song:
-            log.info('  song[%d]: title=%r  sections=%s  order=%r',
+            log.info(' song[%d]: title=%r sections=%s order=%r',
                      i, song['title'], list(song['sections'].keys()), song['order_line'])
             songs.append(song)
+
+    # If no songs found, provide detailed error analysis
+    if not songs and any(l.strip() for l in lines):
+        error_msg = _analyze_no_songs_found(lines)
+        raise ParseError(
+            "找不到任何歌曲段落",
+            suggestion=error_msg + CORRECT_FORMAT_EXAMPLE
+        )
+
     return songs
 
 
@@ -470,8 +565,12 @@ def build_slide_xml(slide):
     return SLIDE_XML.format(shapes=TITLE_SHAPE.format(paragraphs='\n'.join(paras)))
 
 
-def build_pptx(slides):
-    with open(TEMPLATE_PATH, 'rb') as f:
+def build_pptx(slides, template_path=None):
+    """Build PPTX from slides using specified template."""
+    if template_path is None:
+        template_path = TEMPLATE_PATH
+
+    with open(template_path, 'rb') as f:
         tmpl = f.read()
 
     with zipfile.ZipFile(io.BytesIO(tmpl), 'r') as src:
@@ -707,19 +806,19 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei
 .slide-reset-btn:hover{background:#5a3fa0;color:#fff}
 
 /* Scale-trick PPT card:
-   .ppt-outer = actual display container (proper 16:9 aspect ratio)
-   .ppt-inner = rendered at 960×540 then CSS-scaled down
-   → text wraps at full PPT width, then shrinks proportionally */
-.ppt-outer{width:240px;height:135px;overflow:hidden;position:relative;border-radius:5px;
-           border:1px solid #1a1a1a}
+.ppt-outer = actual display container (proper 16:9 aspect ratio)
+.ppt-inner = rendered at 960×540 then CSS-scaled down
+→ text wraps at full PPT width, then shrinks proportionally */
+.ppt-outer{width:480px;height:270px;overflow:hidden;position:relative;border-radius:5px;
+border:1px solid #1a1a1a}
 .ppt-inner{width:960px;height:540px;background:#000;
-           position:absolute;top:0;left:0;transform-origin:top left;
-           transform:scale(0.25);
-           display:flex;flex-direction:column;align-items:center;
-           padding:54px 80px}
+position:absolute;top:0;left:0;transform-origin:top left;
+transform:scale(0.5);
+display:flex;flex-direction:column;align-items:center;
+padding:54px 80px}
 .ppt-inner.blank-inner{background:#060606}
 .ppt-inner .slide-text{color:#FFFF00;font-weight:800;font-size:52px;
-                       text-align:center;line-height:1.2;width:100%}
+text-align:center;line-height:1.2;width:100%}
 .ppt-inner .slide-line{display:block}
 .ppt-inner .slide-repeat{color:#FFFF00;font-weight:800;font-size:52px;margin-top:0px}
 .ppt-inner .slide-blank-label{color:#1c1c1c;font-size:45px}
@@ -769,14 +868,14 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei
   <div class="upload-card">
     <h2>歌詞 PPT 產生器</h2>
     <p>上傳含 (A)(B)… 段落與順序公式的 DOC / DOCX</p>
-    <div class="drop-zone" id="dropZone">
-      <input type="file" id="fileInput" accept=".doc,.docx">
-      <div class="drop-icon" style="font-size:2rem;margin-bottom:8px">📄</div>
-      <div class="drop-label">拖曳檔案，或
-        <span onclick="document.getElementById('fileInput').click()">點此選擇</span>
-      </div>
-      <div class="file-chosen" id="fileChosen"></div>
-    </div>
+<div class="drop-zone" id="dropZone">
+<input type="file" id="fileInput" accept=".doc,.docx" multiple>
+<div class="drop-icon" style="font-size:2rem;margin-bottom:8px">📄</div>
+<div class="drop-label">拖曳 1-3 個檔案，或
+<span onclick="document.getElementById('fileInput').click()">點此選擇</span>
+</div>
+<div class="file-chosen" id="fileChosen"></div>
+</div>
     <button class="btn btn-primary" id="parseBtn" disabled>解析 →</button>
     <div class="s1-status" id="s1Status"></div>
   </div>
@@ -836,16 +935,38 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei
 
 <!-- ══ Stage 4: Download ══ -->
 <div class="stage" id="s4">
-  <div class="dl-card">
-    <h2>準備下載</h2>
-    <p id="dlInfo">共 0 張投影片</p>
-    <div class="dl-btns">
-      <button class="dl-btn dl-pptx" onclick="downloadPptx()">下載 PPTX</button>
-      <button class="dl-btn dl-docx" onclick="downloadDocx()">下載修改後 DOCX</button>
-      <button class="dl-btn dl-back" onclick="goStage(3)">← 返回修改</button>
-    </div>
-    <div class="dl-status" id="dlStatus"></div>
+<div class="dl-card">
+<h2>準備下載</h2>
+<p id="dlInfo">共 0 張投影片</p>
+
+<!-- Template Selection -->
+<div style="background:#1a1b26;border:1px solid #2a2b3a;border-radius:10px;padding:16px;margin-bottom:20px;text-align:left;">
+  <div style="font-size:.9rem;color:#b8a0ff;margin-bottom:12px;font-weight:600;">選擇輸出模板</div>
+  <div style="display:flex;flex-direction:column;gap:10px;">
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px;border-radius:6px;transition:background .2s;" onmouseover="this.style.background='#252636'" onmouseout="this.style.background='transparent'">
+      <input type="radio" name="template" value="default" checked style="accent-color:#7c5cbf;">
+      <span style="color:#ddd;font-size:.85rem;">預設模板（黑底黃字）</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px;border-radius:6px;transition:background .2s;" onmouseover="this.style.background='#252636'" onmouseout="this.style.background='transparent'">
+      <input type="radio" name="template" value="lime" style="accent-color:#7c5cbf;">
+      <span style="color:#ddd;font-size:.85rem;">萊姆綠背景</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px;border-radius:6px;transition:background .2s;" onmouseover="this.style.background='#252636'" onmouseout="this.style.background='transparent'">
+      <input type="radio" name="template" value="custom" id="customTemplateRadio" style="accent-color:#7c5cbf;">
+      <span style="color:#ddd;font-size:.85rem;">自定義模板</span>
+      <input type="file" id="customTemplateInput" accept=".pptx" style="display:none" onchange="handleCustomTemplate(event)">
+      <span id="customTemplateName" style="color:#69db7c;font-size:.8rem;margin-left:auto;display:none;"></span>
+    </label>
   </div>
+</div>
+
+<div class="dl-btns">
+<button class="dl-btn dl-pptx" onclick="downloadPptx()">下載 PPTX</button>
+<button class="dl-btn dl-docx" onclick="downloadDocx()">下載修改後 DOCX</button>
+<button class="dl-btn dl-back" onclick="goStage(3)">← 返回修改</button>
+</div>
+<div class="dl-status" id="dlStatus"></div>
+</div>
 </div>
 
 <script>
@@ -906,44 +1027,63 @@ function goStage(n) {
 // ═══════════════════════════════════════════════
 //  Stage 1: Upload
 // ═══════════════════════════════════════════════
-const dropZone  = document.getElementById('dropZone');
+const dropZone = document.getElementById('dropZone');
 const fileInput = document.getElementById('fileInput');
 const fileChosen= document.getElementById('fileChosen');
-const parseBtn  = document.getElementById('parseBtn');
-const s1Status  = document.getElementById('s1Status');
+const parseBtn = document.getElementById('parseBtn');
+const s1Status = document.getElementById('s1Status');
+
+// Support multiple files
+let selectedFiles = [];
 
 dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('over'); });
 dropZone.addEventListener('dragleave', () => dropZone.classList.remove('over'));
 dropZone.addEventListener('drop', e => {
   e.preventDefault(); dropZone.classList.remove('over');
-  if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]);
+  if (e.dataTransfer.files.length > 0) setFiles(e.dataTransfer.files);
 });
-fileInput.addEventListener('change', e => { if (e.target.files[0]) setFile(e.target.files[0]); });
+fileInput.addEventListener('change', e => { if (e.target.files.length > 0) setFiles(e.target.files); });
 
-function setFile(f) {
-  if (!f.name.match(/\\.(doc|docx)$/i)) {
+function setFiles(files) {
+  const fileArray = Array.from(files).slice(0, 3); // Max 3 files
+  const invalidFiles = fileArray.filter(f => !f.name.match(/\\.(doc|docx)$/i));
+
+  if (invalidFiles.length > 0) {
     s1Status.className = 's1-status err';
-    s1Status.textContent = '請選 .doc 或 .docx';
+    s1Status.textContent = '所有檔案必須是 .doc 或 .docx 格式';
     return;
   }
-  originalFile = f;
-  fileChosen.textContent = f.name;
+
+  if (fileArray.length === 0) {
+    s1Status.className = 's1-status err';
+    s1Status.textContent = '請選擇至少一個檔案';
+    return;
+  }
+
+  selectedFiles = fileArray;
+  originalFile = fileArray[0]; // Keep first file for download naming
+
+  if (fileArray.length === 1) {
+    fileChosen.textContent = fileArray[0].name;
+  } else {
+    fileChosen.innerHTML = `已選擇 ${fileArray.length} 個檔案：<br>${fileArray.map(f => f.name).join('<br>')}`;
+  }
   parseBtn.disabled = false;
   s1Status.textContent = '';
 }
 
 parseBtn.addEventListener('click', async () => {
-  if (!originalFile) return;
+  if (selectedFiles.length === 0) return;
   parseBtn.disabled = true;
   s1Status.className = 's1-status';
   s1Status.innerHTML = '<span class="spin"></span>解析中…';
   try {
     const fd = new FormData();
-    fd.append('file', originalFile);
-    const res = await fetch('/parse', { method:'POST', body:fd });
+    selectedFiles.forEach(f => fd.append('files', f));
+    const res = await fetch('/parse-multiple', { method:'POST', body:fd });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '錯誤');
-    songs  = data.songs;
+    songs = data.songs;
     slides = data.slides;
     goStage(2);
     s1Status.textContent = '';
@@ -1023,17 +1163,29 @@ function renderSourcePanel2a() {
   const panel = document.getElementById('sourcePanel2a');
   panel.innerHTML = '';
 
+  // Group songs by source filename
+  let lastSourceFile = null;
+
   songs.forEach((song, si) => {
     const block = document.createElement('div');
     block.className = 'song-block';
     block.dataset.si = si;
+
+    // Show source filename if different from previous
+    if (song.source_filename && song.source_filename !== lastSourceFile) {
+      const fileHeader = document.createElement('div');
+      fileHeader.style.cssText = 'font-size:0.75rem;color:#888;margin-bottom:8px;padding:4px 8px;background:#13141c;border-radius:4px;border-left:3px solid #7c5cbf;';
+      fileHeader.textContent = '📁 ' + song.source_filename;
+      block.appendChild(fileHeader);
+      lastSourceFile = song.source_filename;
+    }
 
     const titleRow = document.createElement('div');
     titleRow.className = 'song-title-row';
     titleRow.innerHTML = `
       <span class="song-badge">第${si+1}首</span>
       <input class="song-title-input" type="text" placeholder="歌名（可選）"
-             value="${esc(song.title)}" data-si="${si}" data-field="title">`;
+      value="${esc(song.title)}" data-si="${si}" data-field="title">`;
     block.appendChild(titleRow);
 
     const secsWrap = document.createElement('div');
@@ -1180,17 +1332,12 @@ function renderSectionPreview(si, seci) {
     const inner = document.createElement('div');
     inner.className = s.blank ? 'ppt-inner blank-inner' : 'ppt-inner';
 
-    if (s.blank) {
+if (s.blank) {
       inner.innerHTML = '<div class="slide-blank-label">空白</div>';
     } else {
-      const genderRe = /^[（\\(]?(男生|女生|男|女)[）\\)]?\\s*[：:﹕]?\\s*(.*)/;
-      const lines = (s.lines||[]).map(l => {
-        const m = l.match(genderRe);
-        if (m) {
-          let html = `<span style="color:white">（${m[1]}）</span>`;
-          if (m[2]) html += esc(m[2]);
-          return `<div class="slide-line">${html}</div>`;
-        }
+      const lines = (s.lines||[]).map(l => `<div class="slide-line">${esc(l)}</div>`).join('');
+      inner.innerHTML = `<div class="slide-text">${lines}</div>`;
+    }
         return `<div class="slide-line">${esc(l)}</div>`;
       }).join('');
       inner.innerHTML = `<div class="slide-text">${lines}</div>`;
@@ -1259,25 +1406,16 @@ function renderFullPreview() {
       renderFullPreview();
     };
 
-    if (s.blank) {
+if (s.blank) {
       inner.innerHTML = '<div class="slide-blank-label">空白</div>';
     } else {
-      const genderRe = /^[（\\(]?(男生|女生|男|女)[）\\)]?\\s*[：:﹕]?\\s*(.*)/;
-      const lines = (s.lines||[]).map(l => {
-        const m = l.match(genderRe);
-        if (m) {
-          let html = `<span style="color:white">（${m[1]}）</span>`;
-          if (m[2]) html += esc(m[2]);
-          return `<div class="slide-line">${html}</div>`;
-        }
-        return `<div class="slide-line">${esc(l)}</div>`;
-      }).join('');
+      const lines = (s.lines||[]).map(l => `<div class="slide-line">${esc(l)}</div>`).join('');
       const repeat = s.merged_repeat || 1;
       const rpt = repeat > 1 ? `<div class="slide-repeat">(x${repeat})</div>` : '';
       inner.innerHTML = `<div class="slide-text">${lines}</div>${rpt}`;
     }
 
-    inner.onclick = () => {
+    inner.ondblclick = () => {
       const ta = document.createElement('textarea');
       ta.className = 'slide-edit-input';
       ta.value = s.blank ? '' : (s.lines||[]).join('\\n');
@@ -1310,17 +1448,73 @@ function renderFullPreview() {
 }
 
 // ═══════════════════════════════════════════════
-//  Stage 3: Download
+// Stage 3: Download
 // ═══════════════════════════════════════════════
+
+// Custom template handling
+let uploadedTemplateId = null;
+
+async function handleCustomTemplate(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  if (!file.name.endsWith('.pptx')) {
+    alert('請上傳 .pptx 格式的模板檔案');
+    return;
+  }
+
+  const st = document.getElementById('dlStatus');
+  st.className = 'dl-status';
+  st.innerHTML = '<span class="spin"></span>上傳模板中…';
+
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+
+    const res = await fetch('/upload-template', { method:'POST', body:fd });
+    const data = await res.json();
+
+    if (!res.ok) throw new Error(data.error || '上傳失敗');
+
+    uploadedTemplateId = data.template_id;
+    document.getElementById('customTemplateName').textContent = data.filename;
+    document.getElementById('customTemplateName').style.display = 'inline';
+    st.className = 'dl-status ok';
+    st.textContent = '✓ 模板已上傳';
+  } catch(e) {
+    st.className = 'dl-status err';
+    st.textContent = '錯誤：' + e.message;
+    document.getElementById('customTemplateRadio').checked = false;
+  }
+}
+
+// Click custom radio to trigger file upload
+document.getElementById('customTemplateRadio')?.addEventListener('click', () => {
+  if (!uploadedTemplateId) {
+    document.getElementById('customTemplateInput').click();
+  }
+});
+
+function getSelectedTemplate() {
+  const selected = document.querySelector('input[name="template"]:checked');
+  if (!selected) return 'default';
+
+  if (selected.value === 'custom') {
+    return uploadedTemplateId ? `custom:${uploadedTemplateId}` : 'default';
+  }
+  return selected.value;
+}
+
 async function downloadPptx() {
   const st = document.getElementById('dlStatus');
   st.className = 'dl-status';
   st.innerHTML = '<span class="spin"></span>產生中…';
   try {
+    const template = getSelectedTemplate();
     const res = await fetch('/convert-json', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({slides})
+      body: JSON.stringify({slides, template})
     });
     if (!res.ok) { const d=await res.json(); throw new Error(d.error); }
     const blob = await res.blob();
@@ -1334,6 +1528,7 @@ async function downloadPptx() {
     st.className = 'dl-status err';
     st.textContent = '錯誤：' + e.message;
   }
+}
 }
 
 async function downloadDocx() {
@@ -1384,20 +1579,6 @@ def _receive_file():
     return f, None, None
 
 
-def _songs_to_frontend(songs_raw):
-    """Convert parsed songs list to frontend-editable format."""
-    result = []
-    for song in songs_raw:
-        sections_list = [{'label': k, 'lines': v}
-                         for k, v in song['sections'].items()]
-        result.append({
-            'title': song['title'],
-            'sections_list': sections_list,
-            'order_line': song['order_line'],
-        })
-    return result
-
-
 def _expand_songs_fe(songs_fe):
     """Expand frontend songs format → merged slides list."""
     all_slides = []
@@ -1429,12 +1610,120 @@ def parse_route():
         slides = _expand_songs_fe(songs_fe)
         log.info('parse: %d songs, %d slides', len(songs_fe), len(slides))
         return jsonify({'songs': songs_fe, 'slides': slides})
+    except ParseError as e:
+        log.warning('ParseError: %s', e)
+        return jsonify({'error': str(e), 'error_type': 'parse_error'}), 400
     except ValueError as e:
         log.warning('ValueError: %s', e)
         return jsonify({'error': str(e)}), 400
     except Exception as e:
         import traceback; log.error(traceback.format_exc())
         return jsonify({'error': str(e)}), 500
+
+
+@app.route('/parse-multiple', methods=['POST'])
+def parse_multiple_route():
+    """Parse multiple DOC/DOCX files and merge results."""
+    log.info('─── /parse-multiple ───')
+
+    if 'files' not in request.files:
+        return jsonify({'error': '未收到檔案'}), 400
+
+    files = request.files.getlist('files')
+    if not files or len(files) == 0:
+        return jsonify({'error': '未收到檔案'}), 400
+
+    if len(files) > 3:
+        return jsonify({'error': '最多只能上傳 3 個檔案'}), 400
+
+    all_songs = []
+    all_slides = []
+    song_idx_offset = 0
+
+    for f in files:
+        if not f or not f.filename:
+            continue
+
+        ext = os.path.splitext(f.filename)[1].lower()
+        if ext not in ('.doc', '.docx'):
+            return jsonify({'error': f'檔案 "{f.filename}" 不是 .doc 或 .docx 格式'}), 400
+
+        try:
+            file_bytes = f.read()
+            lines = read_lines(file_bytes, f.filename)
+            songs_raw = parse_songs(lines)
+
+            if not songs_raw:
+                log.warning('File "%s" contains no songs', f.filename)
+                continue
+
+            # Add source filename to each song
+            for song in songs_raw:
+                song['source_filename'] = f.filename
+
+            songs_fe = _songs_to_frontend(songs_raw, source_filename=f.filename)
+
+            # Adjust song_idx for merged slides
+            for song in songs_fe:
+                song['source_filename'] = f.filename
+
+            slides = _expand_songs_fe_multi(songs_fe, song_idx_offset)
+
+            all_songs.extend(songs_fe)
+            all_slides.extend(slides)
+            song_idx_offset += len(songs_fe)
+
+            log.info('Parsed "%s": %d songs, %d slides', f.filename, len(songs_fe), len(slides))
+
+        except ParseError as e:
+            log.warning('ParseError in %s: %s', f.filename, e)
+            return jsonify({
+                'error': f'檔案 "{f.filename}" 解析失敗:\n{str(e)}',
+                'error_type': 'parse_error'
+            }), 400
+        except Exception as e:
+            log.error('Error parsing %s: %s', f.filename, e)
+            return jsonify({'error': f'檔案 "{f.filename}" 處理失敗: {str(e)}'}), 500
+
+    if not all_songs:
+        return jsonify({'error': '所有檔案都未找到歌曲段落'}), 400
+
+    log.info('Total: %d songs, %d slides from %d files', len(all_songs), len(all_slides), len(files))
+    return jsonify({'songs': all_songs, 'slides': all_slides, 'file_count': len(files)})
+
+
+def _songs_to_frontend(songs_raw, source_filename=None):
+    """Convert parsed songs list to frontend-editable format."""
+    result = []
+    for song in songs_raw:
+        sections_list = [{'label': k, 'lines': v}
+                        for k, v in song['sections'].items()]
+        item = {
+            'title': song['title'],
+            'sections_list': sections_list,
+            'order_line': song['order_line'],
+        }
+        if source_filename:
+            item['source_filename'] = source_filename
+        result.append(item)
+    return result
+
+
+def _expand_songs_fe_multi(songs_fe, song_idx_offset=0):
+    """Expand frontend songs format → merged slides list with offset."""
+    all_slides = []
+    for song_idx, song in enumerate(songs_fe):
+        sections = {s['label']: s['lines'] for s in song['sections_list']}
+        expanded = expand_formula(sections, song['order_line'])
+        if expanded:
+            merged = merge_consecutive(expanded)
+            for song_slide_idx, slide in enumerate(merged):
+                slide['song_idx'] = song_idx + song_idx_offset
+                slide['song_slide_idx'] = song_slide_idx
+                if 'source_filename' in song:
+                    slide['source_filename'] = song['source_filename']
+            all_slides.extend(merged)
+    return all_slides
 
 
 @app.route('/regenerate', methods=['POST'])
@@ -1472,13 +1761,38 @@ def convert_route():
 
 @app.route('/convert-json', methods=['POST'])
 def convert_json_route():
-    """從前端編輯後的 slides JSON 產生 PPTX。"""
+    """從前端編輯後的 slides JSON 產生 PPTX，支援多模板選擇。"""
     log.info('─── /convert-json ───')
     try:
-        slides = request.json['slides']
-        log.info('slides count: %d', len(slides))
-        pptx = build_pptx(slides)
+        data = request.json
+        slides = data['slides']
+        template_choice = data.get('template', 'default')
+        log.info('slides count: %d, template: %s', len(slides), template_choice)
+
+        # Determine template path
+        template_path = TEMPLATE_PATH
+        if template_choice == 'lime':
+            template_path = TEMPLATE_LIME_PATH
+        elif template_choice.startswith('custom:'):
+            template_id = template_choice.replace('custom:', '')
+            if template_id in user_templates:
+                # Write to temp file
+                with tempfile.NamedTemporaryFile(suffix='.pptx', delete=False) as tmp:
+                    tmp.write(user_templates[template_id])
+                    template_path = tmp.name
+            else:
+                return jsonify({'error': '自定義模板已過期，請重新上傳'}), 400
+
+        pptx = build_pptx(slides, template_path=template_path)
         log.info('PPTX: %d bytes', len(pptx))
+
+        # Clean up temp file if custom
+        if template_choice.startswith('custom:') and template_path != TEMPLATE_PATH:
+            try:
+                os.unlink(template_path)
+            except:
+                pass
+
     except Exception as e:
         import traceback; log.error(traceback.format_exc())
         return jsonify({'error': str(e)}), 500
@@ -1545,6 +1859,33 @@ def _build_flat_docx(slides):
     doc.save(buf)
     buf.seek(0)
     return buf.read()
+
+
+@app.route('/upload-template', methods=['POST'])
+def upload_template_route():
+    """Upload custom PPTX template."""
+    log.info('─── /upload-template ───')
+    f, err, code = _receive_file()
+    if err:
+        return err, code
+
+    try:
+        file_bytes = f.read()
+        # Validate it's a valid PPTX
+        with zipfile.ZipFile(io.BytesIO(file_bytes), 'r') as z:
+            names = z.namelist()
+            if not any(n.startswith('ppt/slides/') for n in names):
+                raise ValueError('上傳的檔案不是有效的 PPTX 格式')
+
+        # Store template with unique ID
+        template_id = str(uuid.uuid4())
+        user_templates[template_id] = file_bytes
+
+        log.info('Template uploaded: %s (%d bytes)', template_id[:8], len(file_bytes))
+        return jsonify({'template_id': template_id, 'filename': f.filename})
+    except Exception as e:
+        log.error('Template upload failed: %s', e)
+        return jsonify({'error': str(e)}), 400
 
 
 if __name__ == '__main__':
