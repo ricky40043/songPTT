@@ -871,7 +871,7 @@ text-align:center;line-height:1.2;width:100%}
 <div class="drop-zone" id="dropZone">
 <input type="file" id="fileInput" accept=".doc,.docx">
 <div class="drop-icon" style="font-size:2rem;margin-bottom:8px">📄</div>
-<div class="drop-label">拖曳 1-3 個檔案，或
+<div class="drop-label">拖曳檔案，或
 <span onclick="document.getElementById('fileInput').click()">點此選擇</span>
 </div>
 <div class="file-chosen" id="fileChosen"></div>
