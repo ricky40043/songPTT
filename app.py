@@ -871,10 +871,10 @@ text-align:center;line-height:1.2;width:100%}
   <div class="upload-card">
     <h2>歌詞 PPT 產生器</h2>
     <p>上傳含 (A)(B)… 段落與順序公式的 DOC / DOCX</p>
-<div class="drop-zone" id="dropZone">
-<input type="file" id="fileInput" accept=".doc,.docx">
+<div class="drop-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
+<input type="file" id="fileInput" accept=".doc,.docx" onclick="event.stopPropagation()">
 <div class="drop-icon" style="font-size:2rem;margin-bottom:8px">📄</div>
-<div class="drop-label">拖曳檔案，或<span>點此選擇</span></div>
+<div class="drop-label">拖曳檔案，或<span style="color:#9d7dea;text-decoration:underline;cursor:pointer">點此選擇</span></div>
 <div class="file-chosen" id="fileChosen"></div>
 </div>
     <button class="btn btn-primary" id="parseBtn" disabled>解析 →</button>
@@ -976,7 +976,7 @@ text-align:center;line-height:1.2;width:100%}
 // ═══════════════════════════════════════════════
 let songs  = [];   // source: [{title, sections_list:[{label,lines}], order_line}]
 let slides = [];   // computed: [{lines, blank, merged_repeat, ...}]
-let originalFiles = [];
+let originalFile = null;
 
 // ═══════════════════════════════════════════════
 //  Util
@@ -1030,40 +1030,43 @@ function goStage(n) {
 // ═══════════════════════════════════════════════
 const dropZone = document.getElementById('dropZone');
 const fileInput = document.getElementById('fileInput');
-const fileChosen = document.getElementById('fileChosen');
+const fileChosen= document.getElementById('fileChosen');
 const parseBtn = document.getElementById('parseBtn');
 const s1Status = document.getElementById('s1Status');
 
-fileInput.addEventListener('change', e => {
-  if (e.target.files.length > 0) setFiles(e.target.files);
+fileInput.addEventListener('change', e => { if (e.target.files[0]) setFile(e.target.files[0]); });
+
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('over'); });
+dropZone.addEventListener('dragleave', e => { dropZone.classList.remove('over'); });
+dropZone.addEventListener('drop', e => {
+    e.preventDefault();
+    dropZone.classList.remove('over');
+    if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]);
 });
 
-dropZone.addEventListener('click', () => fileInput.click());
-dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('over'); });
-dropZone.addEventListener('dragleave', () => { dropZone.classList.remove('over'); });
-dropZone.addEventListener('drop', e => {
-  e.preventDefault();
-  dropZone.classList.remove('over');
-  if (e.dataTransfer.files.length > 0) setFiles(e.dataTransfer.files);
-});
+function setFile(f) {
+  if (!f.name.match(/\.(doc|docx)$/i)) {
+    s1Status.className = 's1-status err';
+    s1Status.textContent = '請選 .doc 或 .docx';
+    return;
+  }
+  originalFile = f;
+  fileChosen.textContent = f.name;
+  parseBtn.disabled = false;
+  s1Status.textContent = '';
+}
 
 parseBtn.addEventListener('click', async () => {
-  if (originalFiles.length === 0) return;
+  if (!originalFile) return;
   parseBtn.disabled = true;
   s1Status.className = 's1-status';
   s1Status.innerHTML = '<span class="spin"></span>解析中…';
   try {
     const fd = new FormData();
-    let res;
-    if (originalFiles.length === 1) {
-      fd.append('file', originalFiles[0]);
-      res = await fetch('/parse', { method:'POST', body:fd });
-    } else {
-      for (let f of originalFiles) fd.append('files', f);
-      res = await fetch('/parse-multiple', { method:'POST', body:fd });
-    }
+    fd.append('file', originalFile);
+    const res = await fetch('/parse', { method:'POST', body:fd });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '解析失敗');
+    if (!res.ok) throw new Error(data.error || '錯誤');
     songs = data.songs;
     slides = data.slides;
     goStage(2);
@@ -1075,31 +1078,6 @@ parseBtn.addEventListener('click', async () => {
     parseBtn.disabled = false;
   }
 });
-
-function setFiles(fileList) {
-  const validFiles = [];
-  const names = [];
-  for (let f of fileList) {
-    if (f.name.match(/\.(doc|docx)$/i)) {
-      validFiles.push(f);
-      names.push(f.name);
-    }
-  }
-  if (validFiles.length === 0) {
-    s1Status.className = 's1-status err';
-    s1Status.textContent = '請選有效的 .doc 或 .docx 檔案';
-    return;
-  }
-  if (validFiles.length > 3) {
-    s1Status.className = 's1-status err';
-    s1Status.textContent = '最多只能上傳 3 個檔案';
-    return;
-  }
-  originalFiles = validFiles;
-  fileChosen.textContent = names.join(', ');
-  parseBtn.disabled = false;
-  s1Status.textContent = '';
-}
 
 // ═══════════════════════════════════════════════
 //  Stage 2: Reset single edited slide
