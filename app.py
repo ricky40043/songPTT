@@ -1035,6 +1035,14 @@ const s1Status = document.getElementById('s1Status');
 
 fileInput.addEventListener('change', e => { if (e.target.files[0]) setFile(e.target.files[0]); });
 
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('over'); });
+dropZone.addEventListener('dragleave', e => { dropZone.classList.remove('over'); });
+dropZone.addEventListener('drop', e => {
+    e.preventDefault();
+    dropZone.classList.remove('over');
+    if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]);
+});
+
 function setFile(f) {
   if (!f.name.match(/\\.(doc|docx)$/i)) {
     s1Status.className = 's1-status err';
