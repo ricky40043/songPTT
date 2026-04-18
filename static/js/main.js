@@ -1,0 +1,637 @@
+// ═══════════════════════════════════════════════
+//  State
+// ═══════════════════════════════════════════════
+let songs  = [];   // source: [{title, sections_list:[{label,lines}], order_line}]
+let slides = [];   // computed: [{lines, blank, merged_repeat, ...}]
+let originalFiles = []; 
+let draggedIndex = -1;
+let uploadedTemplateId = null;
+
+// DOM Elements
+let dropZone, fileInput, fileChosen, parseBtn, s1Status;
+
+// ═══════════════════════════════════════════════
+//  Initialization
+// ═══════════════════════════════════════════════
+document.addEventListener('DOMContentLoaded', () => {
+    console.log('DOM Content Loaded. Initializing app...');
+    initStage1();
+    
+    // Initialize custom template events
+    const customRadio = document.getElementById('customTemplateRadio');
+    if (customRadio) {
+        customRadio.addEventListener('click', () => {
+            if (!uploadedTemplateId) {
+                document.getElementById('customTemplateInput').click();
+            }
+        });
+    }
+});
+
+function initStage1() {
+    dropZone = document.getElementById('dropZone');
+    fileInput = document.getElementById('fileInput');
+    fileChosen = document.getElementById('fileChosen');
+    parseBtn = document.getElementById('parseBtn');
+    s1Status = document.getElementById('s1Status');
+
+    if (fileInput) {
+        fileInput.addEventListener('change', e => { 
+            if (e.target.files.length > 0) setFiles(e.target.files); 
+        });
+    }
+
+    if (dropZone) {
+        dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('over'); });
+        dropZone.addEventListener('dragleave', e => { dropZone.classList.remove('over'); });
+        dropZone.addEventListener('drop', e => {
+            e.preventDefault();
+            dropZone.classList.remove('over');
+            if (e.dataTransfer.files.length > 0) setFiles(e.dataTransfer.files);
+        });
+    }
+
+    if (parseBtn) {
+        parseBtn.addEventListener('click', async () => {
+            if (originalFiles.length === 0) return;
+            parseBtn.disabled = true;
+            s1Status.className = 's1-status';
+            s1Status.innerHTML = '<span class="spin"></span>解析中…';
+            try {
+                const fd = new FormData();
+                let res;
+                
+                if (originalFiles.length === 1) {
+                    fd.append('file', originalFiles[0]);
+                    res = await fetch('/parse', { method:'POST', body:fd });
+                } else {
+                    for (let f of originalFiles) {
+                        fd.append('files', f);
+                    }
+                    res = await fetch('/parse-multiple', { method:'POST', body:fd });
+                }
+                
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || '解析失敗');
+                songs = data.songs;
+                slides = data.slides;
+                goStage(2);
+                s1Status.textContent = '';
+            } catch(e) {
+                console.error('Parse error:', e);
+                s1Status.className = 's1-status err';
+                s1Status.textContent = '錯誤：' + e.message;
+            } finally {
+                parseBtn.disabled = false;
+            }
+        });
+    }
+}
+
+// ═══════════════════════════════════════════════
+//  Util
+// ═══════════════════════════════════════════════
+function esc(s) {
+    return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function setFiles(fileList) {
+    const validFiles = [];
+    const names = [];
+    for (let f of fileList) {
+        if (f.name.match(/\.(doc|docx)$/i)) {
+            validFiles.push(f);
+            names.push(f.name);
+        }
+    }
+    
+    if (validFiles.length === 0) {
+        s1Status.className = 's1-status err';
+        s1Status.textContent = '請選有效的 .doc 或 .docx 檔案';
+        return;
+    }
+    
+    if (validFiles.length > 3) {
+        s1Status.className = 's1-status err';
+        s1Status.textContent = '最多只能上傳 3 個檔案';
+        return;
+    }
+
+    originalFiles = validFiles;
+    fileChosen.textContent = names.join(', ');
+    parseBtn.disabled = false;
+    s1Status.textContent = '';
+}
+
+// ═══════════════════════════════════════════════
+//  Stage navigation
+// ═══════════════════════════════════════════════
+function goStage(n) {
+    collectSongsFromDOM();
+
+    ['s1','s2','s3','s4'].forEach((id, idx) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('active', (idx+1) === n);
+    });
+    
+    [1,2,3,4].forEach((num) => {
+        const st = document.getElementById('st'+num);
+        if(st) {
+            st.classList.toggle('active', num === n);
+            st.classList.toggle('done', num < n);
+        }
+    });
+
+    if (n === 2) {
+        renderSourcePanel2a();
+        checkOrderWarning();
+        if(songs.length > 0 && songs[0].sections_list.length > 0) {
+            setTimeout(() => {
+                const firstTa = document.querySelector('.sec-lyrics-ta');
+                if(firstTa) firstTa.focus();
+                else renderSectionPreview(0, 0);
+            }, 50);
+        } else {
+            const grid = document.getElementById('slideGrid2a');
+            if (grid) grid.innerHTML = '';
+            const header = document.getElementById('previewHeader2a');
+            if (header) header.textContent = '點擊左側段落開始預覽';
+        }
+    } else if (n === 3) {
+        renderSourcePanel2b();
+        renderFullPreview();
+        checkOrderWarning();
+    } else if (n === 4) {
+        const info = document.getElementById('dlInfo');
+        if (info) info.textContent = `共 ${slides.length} 張投影片`;
+        const st = document.getElementById('dlStatus');
+        if (st) st.textContent = '';
+    }
+}
+
+// ═══════════════════════════════════════════════
+//  Stage 2/3 Actions
+// ═══════════════════════════════════════════════
+function checkOrderWarning() {
+    const hasEmptyOrder = songs.some(s => !s.order_line || s.order_line.trim() === '');
+    const w2a = document.getElementById('orderWarning2a');
+    const w2b = document.getElementById('orderWarning2b');
+    if (w2a) w2a.style.display = hasEmptyOrder ? 'block' : 'none';
+    if (w2b) w2b.style.display = hasEmptyOrder ? 'block' : 'none';
+}
+
+async function resetSlide(slideIdx) {
+    collectSongsFromDOM();
+    const s = slides[slideIdx];
+    const si = s.song_idx;
+    const ssi = s.song_slide_idx;
+    try {
+        const res = await fetch('/regenerate', {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({songs})
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '錯誤');
+        const newSlidesForSong = data.slides.filter(ns => ns.song_idx === si);
+        const newSlide = newSlidesForSong[ssi] !== undefined
+            ? newSlidesForSong[ssi]
+            : newSlidesForSong[newSlidesForSong.length - 1];
+        if (newSlide) {
+            slides[slideIdx] = newSlide;
+            renderFullPreview();
+        }
+    } catch(e) {
+        alert('錯誤：' + e.message);
+    }
+}
+
+async function regenerate() {
+    const hasEdited = slides.some(s => s.edited);
+    if (hasEdited) {
+        if(!confirm('重新產生會覆蓋您在投影片上的直接修改（段落內容則不會流失），確定嗎？')) return;
+    }
+    const btn = document.getElementById('regenBtn');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spin"></span>產生中…';
+    try {
+        collectSongsFromDOM();
+        const res = await fetch('/regenerate', {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({songs})
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '錯誤');
+        slides = data.slides;
+        renderFullPreview();
+        const hint = document.getElementById('regenHint');
+        if (hint) hint.textContent = `已重新展開 ${slides.length} 張投影片`;
+    } catch(e) {
+        alert('錯誤：' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = '↺ 重新產生';
+    }
+}
+
+// ═══════════════════════════════════════════════
+//  Rendering Logic
+// ═══════════════════════════════════════════════
+function renderSourcePanel2a() {
+    const panel = document.getElementById('sourcePanel2a');
+    if (!panel) return;
+    panel.innerHTML = '';
+
+    let lastSourceFile = null;
+
+    songs.forEach((song, si) => {
+        const block = document.createElement('div');
+        block.className = 'song-block';
+        block.dataset.si = si;
+
+        if (song.source_filename && song.source_filename !== lastSourceFile) {
+            const fileHeader = document.createElement('div');
+            fileHeader.style.cssText = 'font-size:0.75rem;color:#888;margin-bottom:8px;padding:4px 8px;background:#13141c;border-radius:4px;border-left:3px solid #7c5cbf;';
+            fileHeader.textContent = '📁 ' + song.source_filename;
+            block.appendChild(fileHeader);
+            lastSourceFile = song.source_filename;
+        }
+
+        const titleRow = document.createElement('div');
+        titleRow.className = 'song-title-row';
+        titleRow.innerHTML = `
+            <span class="song-badge">第${si+1}首</span>
+            <input class="song-title-input" type="text" placeholder="歌名（可選）"
+            value="${esc(song.title)}" data-si="${si}" data-field="title">`;
+        block.appendChild(titleRow);
+
+        const secsWrap = document.createElement('div');
+        secsWrap.className = 'secs-wrap';
+        secsWrap.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+        secsWrap.dataset.si = si;
+
+        song.sections_list.forEach((sec, seci) => {
+            secsWrap.appendChild(buildSecBlock(si, seci, sec));
+        });
+        block.appendChild(secsWrap);
+
+        const addBtn = document.createElement('button');
+        addBtn.className = 'add-sec-btn';
+        addBtn.textContent = '＋ 加段落';
+        addBtn.onclick = () => addSection(si);
+        block.appendChild(addBtn);
+
+        panel.appendChild(block);
+    });
+}
+
+function buildSecBlock(si, seci, sec) {
+    const div = document.createElement('div');
+    div.className = 'sec-block';
+    div.dataset.si = si;
+    div.dataset.seci = seci;
+
+    const header = document.createElement('div');
+    header.className = 'sec-header';
+    header.innerHTML = `
+        <input class="sec-label-input" type="text" maxlength="4"
+               value="${esc(sec.label)}" placeholder="A"
+               data-si="${si}" data-seci="${seci}" data-field="label"
+               oninput="this.value = this.value.toUpperCase()">
+        <span style="font-size:.7rem;color:#444">段落</span>
+        <button class="sec-del-btn" onclick="deleteSection(${si},${seci})">刪除</button>
+    `;
+    const ta = document.createElement('textarea');
+    ta.className = 'sec-lyrics-ta';
+    ta.rows = Math.max(3, sec.lines.length + 1);
+    ta.dataset.si = si;
+    ta.dataset.seci = seci;
+    ta.dataset.field = 'lines';
+    ta.placeholder = '每行一句歌詞';
+    ta.value = sec.lines.join('\n');
+    
+    ta.addEventListener('focus', () => renderSectionPreview(si, seci));
+    ta.addEventListener('input', () => {
+        sec.lines = ta.value.split('\n').map(l=>l.trim()).filter(l=>l);
+        renderSectionPreview(si, seci);
+    });
+
+    div.appendChild(header);
+    div.appendChild(ta);
+    return div;
+}
+
+function addSection(si) {
+    songs[si].sections_list.push({label:'?', lines:[]});
+    renderSourcePanel2a();
+}
+
+function deleteSection(si, seci) {
+    songs[si].sections_list.splice(seci, 1);
+    renderSourcePanel2a();
+}
+
+function renderSourcePanel2b() {
+    const panel = document.getElementById('sourcePanel2b');
+    if (!panel) return;
+    panel.innerHTML = '';
+    songs.forEach((song, si) => {
+        const block = document.createElement('div');
+        block.className = 'song-block';
+        
+        const titleRow = document.createElement('div');
+        titleRow.className = 'song-title-row';
+        titleRow.innerHTML = `<span class="song-badge">第${si+1}首：${esc(song.title)}</span>`;
+        block.appendChild(titleRow);
+
+        const lyricsBlock = document.createElement('div');
+        let html = '';
+        song.sections_list.forEach(sec => {
+            const inlineText = sec.lines.join(' / ');
+            html += `<div style="margin-bottom:6px; font-size:0.85rem; color:#ccc; line-height:1.4;">
+                       <strong style="color:#a896ff; display:inline-block; width:30px;">(${esc(sec.label)})</strong>
+                       ${esc(inlineText)}
+                     </div>`;
+        });
+        lyricsBlock.innerHTML = html;
+        lyricsBlock.style.cssText = 'background:#13141f; padding:12px; border-radius:6px; margin-bottom:12px; border:1px solid #2a2b3a;';
+        block.appendChild(lyricsBlock);
+
+        const orderBlock = document.createElement('div');
+        orderBlock.className = 'order-block';
+        orderBlock.innerHTML = `
+            <div class="order-label">順序公式（例：A*2 + B*4）</div>
+            <textarea class="order-ta" data-si="${si}" data-field="order_line"
+                      rows="4" style="overflow-y:hidden;resize:none;"
+                      oninput="this.style.height = ''; this.style.height = this.scrollHeight + 'px'">${esc(song.order_line)}</textarea>`;
+        block.appendChild(orderBlock);
+
+        panel.appendChild(block);
+
+        setTimeout(() => {
+            const ta = orderBlock.querySelector('textarea');
+            if(ta) { ta.style.height = ''; ta.style.height = ta.scrollHeight + 'px'; }
+        }, 0);
+    });
+}
+
+function collectSongsFromDOM() {
+    document.querySelectorAll('input[data-field="title"]').forEach(el => songs[+el.dataset.si].title = el.value);
+    document.querySelectorAll('input[data-field="label"]').forEach(el => songs[+el.dataset.si].sections_list[+el.dataset.seci].label = el.value.toUpperCase());
+    document.querySelectorAll('textarea[data-field="lines"]').forEach(el => songs[+el.dataset.si].sections_list[+el.dataset.seci].lines = el.value.split('\n').map(l => l.trim()).filter(l => l));
+    document.querySelectorAll('textarea[data-field="order_line"]').forEach(el => {
+        songs[+el.dataset.si].order_line = el.value;
+        checkOrderWarning();
+    });
+}
+
+function renderSectionPreview(si, seci) {
+    const grid = document.getElementById('slideGrid2a');
+    if (!grid) return;
+    grid.innerHTML = '';
+    const sec = songs[si].sections_list[seci];
+    const header = document.getElementById('previewHeader2a');
+    if (header) header.textContent = `第${si+1}首 - (${sec.label}) 即時預覽`;
+    
+    let tempSlides = [];
+    sec.lines.forEach(line => {
+        const parts = line.split(/[|｜]/).map(p=>p.trim()).filter(p=>p);
+        if(parts.length) tempSlides.push({lines: parts, blank: false});
+    });
+    if(tempSlides.length===0) tempSlides.push({lines:[], blank:true});
+
+    tempSlides.forEach((s, i) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'slide-thumb-wrap';
+        const numLabel = document.createElement('div');
+        numLabel.className = 'slide-num-label';
+        numLabel.textContent = i + 1;
+
+        const outer = document.createElement('div');
+        outer.className = 'ppt-outer';
+        const inner = document.createElement('div');
+        inner.className = s.blank ? 'ppt-inner blank-inner' : 'ppt-inner';
+
+        if (s.blank) {
+            inner.innerHTML = '<div class="slide-blank-label">空白</div>';
+        } else {
+            const lines = (s.lines||[]).map(l => {
+                const colorStyle = l.match(/[（\(]?(男生|女生|男|女)[）\)]?/) ? 'color: #FFFFFF;' : '';
+                return `<div class="slide-line" style="${colorStyle}">${esc(l)}</div>`;
+            }).join('');
+            inner.innerHTML = `<div class="slide-text">${lines}</div>`;
+        }
+        outer.appendChild(inner);
+        wrap.appendChild(numLabel);
+        wrap.appendChild(outer);
+        grid.appendChild(wrap);
+    });
+}
+
+function renderFullPreview() {
+    const countBadge = document.getElementById('slideCountBadge');
+    if (countBadge) countBadge.textContent = slides.length + ' 張';
+    const header = document.getElementById('previewHeader2b');
+    if (header) header.textContent = `投影片總覽 — 共 ${slides.length} 張`;
+    
+    const grid = document.getElementById('slideGrid2b');
+    if (!grid) return;
+    grid.innerHTML = '';
+
+    slides.forEach((s, i) => {
+        const wrap = document.createElement('div');
+        wrap.className = s.edited ? 'slide-thumb-wrap modified' : 'slide-thumb-wrap';
+        wrap.draggable = true;
+
+        wrap.addEventListener('dragstart', (e) => {
+            draggedIndex = i;
+            wrap.classList.add('dragging');
+            setTimeout(()=> wrap.style.opacity='0.5', 0);
+        });
+        wrap.addEventListener('dragend', () => {
+            wrap.classList.remove('dragging');
+            wrap.style.opacity='1';
+            draggedIndex = -1;
+        });
+        wrap.addEventListener('dragover', e => e.preventDefault());
+        wrap.addEventListener('drop', e => {
+            e.preventDefault();
+            if(draggedIndex === -1 || draggedIndex === i) return;
+            const item = slides.splice(draggedIndex, 1)[0];
+            slides.splice(i, 0, item);
+            renderFullPreview();
+        });
+
+        const numLabel = document.createElement('div');
+        numLabel.className = 'slide-num-label';
+        if (s.edited) {
+            numLabel.innerHTML = `${i + 1} <span class="slide-edited-label">(已手動修改)</span> <button class="slide-reset-btn" onclick="event.stopPropagation();resetSlide(${i})" title="重置為段落內容">↺ 重置</button>`;
+        } else {
+            numLabel.textContent = i + 1;
+        }
+
+        const outer = document.createElement('div');
+        outer.className = 'ppt-outer';
+
+        const inner = document.createElement('div');
+        inner.className = s.blank ? 'ppt-inner blank-inner editable' : 'ppt-inner editable';
+        
+        const delBtn = document.createElement('button');
+        delBtn.className = 'slide-delete-btn';
+        delBtn.textContent = '✕';
+        delBtn.onclick = (e) => {
+            e.stopPropagation();
+            slides.splice(i, 1);
+            renderFullPreview();
+        };
+
+        if (s.blank) {
+            inner.innerHTML = '<div class="slide-blank-label">空白</div>';
+        } else {
+            const lines = (s.lines||[]).map(l => {
+                const colorStyle = l.match(/[（\(]?(男生|女生|男|女)[）\)]?/) ? 'color: #FFFFFF;' : '';
+                return `<div class="slide-line" style="${colorStyle}">${esc(l)}</div>`;
+            }).join('');
+            const repeat = s.merged_repeat || 1;
+            const rpt = repeat > 1 ? `<div class="slide-repeat">(x${repeat})</div>` : '';
+            inner.innerHTML = `<div class="slide-text">${lines}</div>${rpt}`;
+        }
+
+        inner.ondblclick = () => {
+            const ta = document.createElement('textarea');
+            ta.className = 'slide-edit-input';
+            ta.value = s.blank ? '' : (s.lines||[]).join('\n');
+            inner.innerHTML = '';
+            inner.appendChild(ta);
+            ta.focus();
+            
+            const saveFn = () => {
+                const val = ta.value.trim();
+                if(val === '') {
+                    s.blank = true;
+                    s.lines = [];
+                } else {
+                    s.blank = false;
+                    s.lines = val.split('\n').map(l=>l.trim()).filter(l=>l);
+                }
+                s.edited = true;
+                renderFullPreview();
+            };
+            ta.onblur = saveFn;
+            ta.onkeydown = (e) => { if (e.key === 'Enter' && e.shiftKey === false) { e.preventDefault(); ta.blur(); } };
+        };
+
+        outer.appendChild(delBtn);
+        outer.appendChild(inner);
+        wrap.appendChild(numLabel);
+        wrap.appendChild(outer);
+        grid.appendChild(wrap);
+    });
+}
+
+// ═══════════════════════════════════════════════
+//  Template & Download
+// ═══════════════════════════════════════════════
+async function handleCustomTemplate(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    if (!file.name.endsWith('.pptx')) {
+        alert('請上傳 .pptx 格式的模板檔案');
+        return;
+    }
+
+    const st = document.getElementById('dlStatus');
+    if (!st) return;
+    st.className = 'dl-status';
+    st.innerHTML = '<span class="spin"></span>上傳模板中…';
+
+    try {
+        const fd = new FormData();
+        fd.append('file', file);
+
+        const res = await fetch('/upload-template', { method:'POST', body:fd });
+        const data = await res.json();
+
+        if (!res.ok) throw new Error(data.error || '上傳失敗');
+
+        uploadedTemplateId = data.template_id;
+        const nameEl = document.getElementById('customTemplateName');
+        if (nameEl) {
+            nameEl.textContent = data.filename;
+            nameEl.style.display = 'inline';
+        }
+        st.className = 'dl-status ok';
+        st.textContent = '✓ 模板已上傳';
+    } catch(e) {
+        st.className = 'dl-status err';
+        st.textContent = '錯誤：' + e.message;
+        const radio = document.getElementById('customTemplateRadio');
+        if (radio) radio.checked = false;
+    }
+}
+
+function getSelectedTemplate() {
+    const selected = document.querySelector('input[name="template"]:checked');
+    if (!selected) return 'default';
+
+    if (selected.value === 'custom') {
+        return uploadedTemplateId ? `custom:${uploadedTemplateId}` : 'default';
+    }
+    return selected.value;
+}
+
+async function downloadPptx() {
+    const st = document.getElementById('dlStatus');
+    if (!st) return;
+    st.className = 'dl-status';
+    st.innerHTML = '<span class="spin"></span>產生中…';
+    try {
+        const template = getSelectedTemplate();
+        const res = await fetch('/convert-json', {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({slides, template})
+        });
+        if (!res.ok) { const d=await res.json(); throw new Error(d.error); }
+        const blob = await res.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        const filename = originalFiles.length > 0 ? originalFiles[0].name.replace(/\.(doc|docx)$/i,'') : 'output'; 
+        a.download = filename + '.pptx';
+        a.click();
+        st.className = 'dl-status ok';
+        st.textContent = '✓ PPTX 下載完成！';
+    } catch(e) {
+        st.className = 'dl-status err';
+        st.textContent = '錯誤：' + e.message;
+    }
+}
+
+async function downloadDocx() {
+    const st = document.getElementById('dlStatus');
+    if (!st) return;
+    st.className = 'dl-status';
+    st.innerHTML = '<span class="spin"></span>產生中…';
+    try {
+        collectSongsFromDOM();
+        const res = await fetch('/export-docx', {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({songs})
+        });
+        if (!res.ok) { const d=await res.json(); throw new Error(d.error); }
+        const blob = await res.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        const filename = originalFiles.length > 0 ? originalFiles[0].name.replace(/\.(doc|docx)$/i,'') : 'edited';
+        a.download = filename + '_edited.docx';
+        a.click();
+        st.className = 'dl-status ok';
+        st.textContent = '✓ DOCX 下載完成！';
+    } catch(e) {
+        st.className = 'dl-status err';
+        st.textContent = '錯誤：' + e.message;
+    }
+}

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>歌詞 PPT 產生器</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+
+<!-- Step indicator -->
+<nav class="steps">
+  <div class="step active" id="st1" onclick="goStage(1)" style="cursor:pointer"><div class="step-num">1</div><span>上傳</span></div>
+  <span class="step-sep">›</span>
+  <div class="step" id="st2" onclick="goStage(2)" style="cursor:pointer"><div class="step-num">2</div><span>段落編輯</span></div>
+  <span class="step-sep">›</span>
+  <div class="step" id="st3" onclick="goStage(3)" style="cursor:pointer"><div class="step-num">3</div><span>順序 &amp; 預覽</span></div>
+  <span class="step-sep">›</span>
+  <div class="step" id="st4" onclick="goStage(4)" style="cursor:pointer"><div class="step-num">4</div><span>下載</span></div>
+</nav>
+
+<!-- ══ Stage 1: Upload ══ -->
+<div class="stage active" id="s1">
+  <div class="upload-card">
+    <h2>歌詞 PPT 產生器</h2>
+    <p>上傳含 (A)(B)… 段落與順序公式的 DOC / DOCX</p>
+    <div class="drop-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
+      <input type="file" id="fileInput" accept=".doc,.docx" onclick="event.stopPropagation()" multiple>
+      <div class="drop-icon" style="font-size:2rem;margin-bottom:8px">📄</div>
+      <div class="drop-label">拖曳檔案，或<span style="color:#9d7dea;text-decoration:underline;cursor:pointer">點此選擇</span></div>
+      <div class="file-chosen" id="fileChosen"></div>
+    </div>
+    <button class="btn btn-primary" id="parseBtn" disabled>解析 →</button>
+    <div class="s1-status" id="s1Status"></div>
+  </div>
+
+  <div class="rules-container">
+    <!-- 規則卡片 -->
+    <div class="info-card">
+      <div class="card-header">
+        <span class="icon">📋</span>
+        <h3>解析格式規則</h3>
+      </div>
+      <div class="card-content">
+        <div class="tip-item">
+          <strong>順序公式 (必填)</strong>
+          <span>寫在文件末尾，如 <code>A + B*2 + C</code>、<code>Ax3</code>。支援夾帶文字附註 (例如: <code>間奏: 大家一起唱</code>)，系統會自動提取公式部分。</span>
+        </div>
+        <div class="tip-item">
+          <strong>段落與分隔線</strong>
+          <span>段落標題須獨立保留一行，格式如 <code>(A)</code>、<code>A:</code> 或 <code>（Ｂ）</code>、<code>Ｂ：</code>。區塊分隔可使用連續的 <code>====</code>、<code>＝＝＝＝</code> 或 <code>＊＊＊＊</code>。</span>
+        </div>
+        <div class="tip-item">
+          <strong>空白頁產生</strong>
+          <span>公式中含有 <code>前奏</code>、<code>間奏</code>、<code>尾奏</code>、<code>結尾</code>、<code>N個八拍</code> (或 <code>N*8</code>, <code>Nx8</code>)、<code>INTRO</code> 等關鍵字，即自動產生全黑投影片。</span>
+        </div>
+        <div class="tip-item">
+          <strong>歌詞換行與人聲提示</strong>
+          <span>使用 <code>|</code> 強制在同一張投影片換行。歌詞或公式中標註 <code>(男生)</code> 或 <code>(女生)</code>，該頁文字將自動變為白色。</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 警告卡片 -->
+    <div class="warning-card">
+      <div class="card-header">
+        <span class="icon">⚠️</span>
+        <h3>常見解析失敗原因</h3>
+      </div>
+      <ul class="warning-list">
+        <li>標籤未獨立成行（例如把 <code>(A)</code> 跟歌詞擠在同一行）。</li>
+        <li>順序公式中使用的標籤，在上方沒有被定義，會直接被跳過（不報錯但不會產生對應投影片）。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- ══ Stage 2: 段落編輯 ══ -->
+<div class="stage" id="s2">
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <button class="tb-btn" onclick="goStage(1)">← 重新上傳</button>
+    </div>
+    <div class="toolbar-right">
+      <button class="tb-btn" style="background:#2d6a4f;border-color:#2d6a4f;color:#fff" onclick="goStage(3)">下一步：順序 &amp; 預覽 →</button>
+    </div>
+  </div>
+  <div class="edit-layout">
+    <div class="source-panel" id="sourcePanel2a"></div>
+    <div class="preview-panel" id="previewPanel2a">
+      <div class="preview-header" id="previewHeader2a">段落即時預覽</div>
+      <div id="orderWarning2a" class="order-warning-banner" style="display:none">
+        ⚠️ 未偵測到順序公式！這會導致無法自動展開投影片。請在左側下方手動填寫。
+      </div>
+      <div class="slide-grid" id="slideGrid2a"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ══ Stage 3: 順序 & 全部預覽 ══ -->
+<div class="stage" id="s3">
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <button class="tb-btn" onclick="goStage(2)">← 返回段落</button>
+      <button class="tb-btn accent" id="regenBtn" onclick="regenerate()">↺ 重新產生</button>
+      <span class="regen-hint" id="regenHint">根據順序重新展開 (拖曳縮圖排序，點擊可直接修改文字)</span>
+    </div>
+    <div class="toolbar-right">
+      <span class="slide-count-badge" id="slideCountBadge">0 張</span>
+      <button class="tb-btn" style="background:#2d6a4f;border-color:#2d6a4f;color:#fff" onclick="goStage(4)">下一步：下載 →</button>
+    </div>
+  </div>
+  <div class="edit-layout">
+    <div class="source-panel" id="sourcePanel2b"></div>
+    <div class="preview-panel" id="previewPanel2b">
+      <div class="preview-header" id="previewHeader2b">投影片預覽</div>
+      <div id="orderWarning2b" class="order-warning-banner" style="display:none">
+        ⚠️ 順序公式為空。投影片無法展開，請點擊左側重新填寫公式並按「重新產生」。
+      </div>
+      <div class="slide-grid" id="slideGrid2b"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ══ Stage 4: Download ══ -->
+<div class="stage" id="s4">
+  <div class="dl-card">
+    <h2>準備下載</h2>
+    <p id="dlInfo">共 0 張投影片</p>
+
+    <!-- Template Selection -->
+    <div style="background:#1a1b26;border:1px solid #2a2b3a;border-radius:10px;padding:16px;margin-bottom:20px;text-align:left;">
+      <div style="font-size:.9rem;color:#b8a0ff;margin-bottom:12px;font-weight:600;">選擇輸出模板</div>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px;border-radius:6px;transition:background .2s;">
+          <input type="radio" name="template" value="default" checked style="accent-color:#7c5cbf;">
+          <span style="color:#ddd;font-size:.85rem;">黑底（一般）</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px;border-radius:6px;transition:background .2s;">
+          <input type="radio" name="template" value="lime" style="accent-color:#7c5cbf;">
+          <span style="color:#ddd;font-size:.85rem;">綠底（主日）</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px;border-radius:6px;transition:background .2s;">
+          <input type="radio" name="template" value="custom" id="customTemplateRadio" style="accent-color:#7c5cbf;">
+          <span style="color:#ddd;font-size:.85rem;">自定義</span>
+          <input type="file" id="customTemplateInput" accept=".pptx" style="display:none" onchange="handleCustomTemplate(event)">
+          <span id="customTemplateName" style="color:#69db7c;font-size:.8rem;margin-left:auto;display:none;"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="dl-btns">
+      <button class="dl-btn dl-pptx" onclick="downloadPptx()">下載 PPTX</button>
+      <button class="dl-btn dl-docx" onclick="downloadDocx()">下載修改後 DOCX</button>
+      <button class="dl-btn dl-back" onclick="goStage(3)">← 返回修改</button>
+    </div>
+    <div class="dl-status" id="dlStatus"></div>
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,281 @@
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei",sans-serif;
+     background:#0e0f14;color:#ddd;height:100vh;margin:0;overflow:hidden;display:flex;flex-direction:column}
+
+/* ── Step indicator ── */
+.steps{display:flex;align-items:center;justify-content:center;gap:0;padding:14px 0;
+       background:#13141c;border-bottom:1px solid #1e1f2e;flex-shrink:0}
+.step{display:flex;align-items:center;gap:8px;padding:6px 18px;border-radius:20px;
+      font-size:.8rem;color:#555;transition:all .2s}
+.step.active{background:#2a1f50;color:#b8a0ff}
+.step.done{color:#69db7c}
+.step-num{width:22px;height:22px;border-radius:50%;background:#222;display:flex;
+          align-items:center;justify-content:center;font-size:.7rem;font-weight:700}
+.step.active .step-num{background:#7c5cbf;color:#fff}
+.step.done .step-num{background:#2d6a4f;color:#fff}
+.step-sep{color:#333;font-size:.8rem;margin:0 4px}
+
+/* ── Sub-tabs ── */
+.sub-tabs { display:flex; background:#13141c; border-bottom:1px solid #1e1f2e; }
+.sub-tab { padding:10px 20px; cursor:pointer; color:#555; border-bottom:2px solid transparent; font-size:0.85rem; font-weight:600; }
+.sub-tab.active { color:#b8a0ff; border-bottom-color:#7c5cbf; background:#1a1b26; }
+.sub-stage { display:none; flex:1; flex-direction:column; overflow:hidden; }
+.sub-stage.active { display:flex; }
+
+/* ── Editable slides ── */
+.ppt-inner.editable:hover { outline:3px solid #5a3fa0; cursor:text; z-index:10; }
+.ppt-inner textarea.slide-edit-input {
+  width:100%; height:100%; position:absolute; top:0; left:0;
+  background:rgba(0,0,0,0.8); color:#FFFF00; font-size:52px; font-weight:800; text-align:center;
+  border:none; outline:none; padding:54px 80px; resize:none; font-family:inherit;line-height:1.2;
+}
+.slide-thumb-wrap.modified .ppt-outer { border-color:#5a3fa0; box-shadow:0 0 10px rgba(90,63,160,0.5); }
+.slide-delete-btn { position:absolute; top:5px; right:5px; background:#a03f3f; color:white; border:none; border-radius:50%; width:20px; height:20px; font-size:12px; cursor:pointer; z-index:2; display:none; }
+.slide-thumb-wrap:hover .slide-delete-btn { display:block; }
+.slide-thumb-wrap[draggable="true"] { cursor:grab; }
+.slide-thumb-wrap.dragging { opacity:0.5; }
+
+/* ── Stages ── */
+.stage{flex:1;display:none;flex-direction:column;overflow:hidden}
+.stage.active{display:flex}
+#s1{align-items:center;justify-content:center;padding:40px 20px; flex-direction:row; gap:20px}
+.upload-card{background:#1a1b26;border:1px solid #2a2b3a;border-radius:16px;
+             padding:40px;width:100%;max-width:480px;flex:1}
+.rules-container {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 600px;
+  animation: fadeInRight 0.5s ease-out;
+}
+
+@keyframes fadeInRight {
+  from { opacity: 0; transform: translateX(20px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.info-card, .warning-card {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  padding: 24px;
+  transition: all 0.3s ease;
+}
+
+.info-card:hover { border-color: rgba(255, 255, 0, 0.3); background: rgba(255, 255, 255, 0.05); }
+
+.card-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.card-header .icon { font-size: 1.5rem; }
+.card-header h3 { margin: 0; font-size: 1.1rem; color: #fff; font-weight: 600; }
+
+.tip-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+
+.tip-item:last-child { margin-bottom: 0; }
+.tip-item strong { color: #ffff00; font-size: 0.9rem; }
+.tip-item span { color: #aaa; font-size: 0.85rem; line-height: 1.5; }
+.tip-item code { background: #1a1a2e; padding: 2px 6px; border-radius: 4px; color: #fff; font-family: monospace; }
+
+.warning-card {
+  background: rgba(255, 150, 0, 0.03);
+  border: 1px solid rgba(255, 150, 0, 0.15);
+}
+
+.warning-card h3 { color: #ff9d00; }
+
+.warning-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.warning-list li {
+  position: relative;
+  padding-left: 20px;
+  color: #d4a373;
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+
+.warning-list li::before {
+  content: "•";
+  position: absolute;
+  left: 0;
+  color: #ff9d00;
+  font-weight: bold;
+}
+.drop-zone{border:2px dashed #2f3050;border-radius:10px;padding:36px 16px;
+           text-align:center;cursor:pointer;transition:all .2s;background:#10111a}
+.drop-zone:hover,.drop-zone.over{border-color:#7c5cbf;background:#191a28}
+.drop-zone input{display:none}
+.drop-icon{font-size:2.2rem;margin-bottom:10px}
+.drop-label{font-size:.85rem;color:#555}
+.drop-label span{color:#9d7dea;text-decoration:underline;cursor:pointer}
+.file-chosen{margin-top:10px;font-size:.8rem;color:#9d7dea;min-height:18px}
+.btn{padding:12px 20px;border:none;border-radius:8px;font-size:.9rem;
+     cursor:pointer;transition:background .2s;font-weight:600}
+.btn-primary{background:#5a3fa0;color:#fff;display:block;width:100%;margin-top:14px}
+.btn-primary:hover{background:#7c5cbf}
+.btn-primary:disabled{background:#252535;color:#444;cursor:default}
+.s1-status{margin-top:12px;font-size:.82rem;text-align:center;min-height:18px}
+.s1-status.err{color:#ff6b6b}
+
+/* ══════════ Stage 2: Edit ══════════ */
+#s2{flex-direction:column}
+.toolbar{display:flex;align-items:center;gap:8px;padding:8px 14px;
+         background:#13141c;border-bottom:1px solid #1e1f2e;flex-wrap:wrap;flex-shrink:0}
+.toolbar-left{display:flex;gap:8px;flex:1;flex-wrap:wrap;align-items:center}
+.toolbar-right{display:flex;gap:8px;align-items:center}
+.tb-btn{padding:6px 14px;border:1px solid #2a2b3a;border-radius:6px;
+        background:#1a1b26;color:#bbb;font-size:.78rem;cursor:pointer;transition:all .2s}
+.tb-btn:hover{background:#2a2b3a;color:#fff}
+.tb-btn:disabled{opacity:.4;cursor:default}
+.tb-btn.accent{background:#5a3fa0;border-color:#5a3fa0;color:#fff}
+.tb-btn.accent:hover{background:#7c5cbf}
+.slide-count-badge{font-size:.75rem;color:#666;padding:4px 10px;
+                   background:#1a1b26;border:1px solid #2a2b3a;border-radius:12px}
+
+/* Two-column layout */
+.edit-layout{display:flex;flex:1;overflow:hidden}
+
+/* ── Left: Source editor ── */
+.source-panel{width:420px;flex-shrink:0;overflow-y:auto;padding:16px;
+              border-right:1px solid #1e1f2e;display:flex;flex-direction:column;gap:18px}
+.source-panel::-webkit-scrollbar{width:4px}
+.source-panel::-webkit-scrollbar-thumb{background:#2f3050;border-radius:4px}
+
+.song-block{background:#1a1b26;border:1px solid #2a2b3a;border-radius:10px;padding:14px;
+            display:flex;flex-direction:column;gap:12px}
+.song-title-row{display:flex;align-items:center;gap:8px}
+.song-badge{font-size:.68rem;color:#888;white-space:nowrap}
+.song-title-input{flex:1;background:#0e0f14;border:1px solid #2a2b3a;border-radius:5px;
+                  color:#ddd;padding:5px 8px;font-size:.82rem;font-family:inherit}
+.song-title-input:focus{outline:none;border-color:#5a3fa0}
+
+.sec-block{background:#10111a;border:1px solid #1e1f2e;border-radius:7px;padding:10px}
+.sec-header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.sec-label-badge{background:#2a1f50;color:#b8a0ff;border-radius:4px;
+                 padding:2px 8px;font-size:.72rem;font-weight:700}
+.sec-label-input{width:46px;background:#1a1b26;border:1px solid #2a2b3a;border-radius:4px;
+                 color:#b8a0ff;padding:3px 6px;font-size:.75rem;font-weight:700;text-align:center;
+                 font-family:inherit}
+.sec-label-input:focus{outline:none;border-color:#7c5cbf}
+.sec-del-btn{margin-left:auto;padding:2px 8px;background:transparent;border:1px solid #3a1a1a;
+             border-radius:4px;color:#884444;font-size:.7rem;cursor:pointer}
+.sec-del-btn:hover{background:#5c1a1a;color:#ff6b6b;border-color:#5c1a1a}
+.sec-lyrics-ta{width:100%;background:#0e0f14;border:1px solid #2a2b3a;border-radius:5px;
+               color:#ddd;padding:7px 8px;font-size:.82rem;font-family:inherit;
+               resize:vertical;min-height:60px;line-height:1.5}
+.sec-lyrics-ta:focus{outline:none;border-color:#5a3fa0}
+
+.order-block{display:flex;flex-direction:column;gap:6px}
+.order-label{font-size:.72rem;color:#666}
+.order-ta{width:100%;background:#0e0f14;border:1px solid #2a2b3a;border-radius:5px;
+          color:#ddd;padding:7px 8px;font-size:.82rem;font-family:inherit;
+          resize:vertical;min-height:40px}
+.order-ta:focus{outline:none;border-color:#5a3fa0}
+
+.add-sec-btn{padding:5px 10px;background:#1a1b26;border:1px solid #2a2b3a;
+             border-radius:5px;color:#888;cursor:pointer;font-size:.75rem;
+             text-align:center;transition:all .2s}
+.add-sec-btn:hover{border-color:#5a3fa0;color:#9d7dea}
+
+.regen-hint{font-size:.72rem;color:#444;text-align:center;padding:4px 0}
+
+/* ── Right: Slide preview ── */
+.preview-panel{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:0}
+.preview-panel::-webkit-scrollbar{width:4px}
+.preview-panel::-webkit-scrollbar-thumb{background:#2f3050;border-radius:4px}
+.preview-header{font-size:.75rem;color:#555;padding-bottom:10px;flex-shrink:0}
+.order-warning-banner {
+  padding: 12px 16px;
+  background: #2a1b1b;
+  border: 1px solid #5a2e2e;
+  border-radius: 8px;
+  color: #ff9b9b;
+  font-size: 0.85rem;
+  margin-bottom: 20px;
+  line-height: 1.5;
+  animation: slideInDown 0.3s ease-out;
+}
+@keyframes slideInDown {
+  from { transform: translateY(-10px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+/* Slide thumbnail grid - shared base */
+.slide-grid{display:grid;gap:20px;padding-bottom:20px}
+
+/* Stage 2 specific: Big preview (480x270) */
+#slideGrid2a { grid-template-columns: repeat(auto-fill, 480px); gap:30px; }
+#slideGrid2a .ppt-outer { width:480px; height:270px; }
+#slideGrid2a .ppt-inner { transform: scale(0.5); }
+
+/* Stage 3 specific: Small preview (220x124) - fits 4 per row */
+#slideGrid2b { grid-template-columns: repeat(auto-fill, 220px); gap:12px; }
+#slideGrid2b .ppt-outer { width:220px; height:124px; }
+#slideGrid2b .ppt-inner { transform: scale(0.229); }
+
+/* Base PPT structures */
+
+.slide-thumb-wrap{display:flex;flex-direction:column;gap:4px}
+.slide-num-label{font-size:.65rem;color:#444;text-align:center;display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap}
+.slide-edited-label{color:#9a7fd4}
+.slide-reset-btn{font-size:.6rem;padding:1px 5px;background:#3a2e5a;color:#c4b0ff;border:1px solid #5a3fa0;border-radius:3px;cursor:pointer;white-space:nowrap}
+.slide-reset-btn:hover{background:#5a3fa0;color:#fff}
+
+/* Scale-trick PPT card:
+.ppt-outer = actual display container (proper 16:9 aspect ratio)
+.ppt-inner = rendered at 960×540 then CSS-scaled down
+→ text wraps at full PPT width, then shrinks proportionally */
+.ppt-outer{overflow:hidden;position:relative;border-radius:5px;
+border:1px solid #1a1a1a; transition:all 0.2s}
+.ppt-inner{width:960px;height:540px;background:#000;
+position:absolute;top:0;left:0;transform-origin:top left;
+display:flex;flex-direction:column;align-items:center;
+padding:54px 80px}
+.ppt-inner.blank-inner{background:#060606}
+.ppt-inner .slide-text{color:#FFFF00;font-weight:800;font-size:52px;
+text-align:center;line-height:1.2;width:100%}
+.ppt-inner .slide-line{display:block}
+.ppt-inner .slide-repeat{color:#FFFF00;font-weight:800;font-size:52px;margin-top:0px}
+.ppt-inner .slide-blank-label{color:#1c1c1c;font-size:45px}
+
+/* ══════════ Stage 4: Download ══════════ */
+#s4{align-items:center;justify-content:center;padding:40px 20px}
+.dl-card{background:#1a1b26;border:1px solid #2a2b3a;border-radius:16px;
+         padding:40px;width:100%;max-width:440px;text-align:center}
+.dl-card h2{font-size:1.2rem;color:#e0d8ff;margin-bottom:8px}
+.dl-card p{font-size:.82rem;color:#666;margin-bottom:28px}
+.dl-btns{display:flex;flex-direction:column;gap:12px}
+.dl-btn{padding:16px;border:none;border-radius:10px;font-size:1rem;
+        cursor:pointer;transition:background .2s;font-weight:700}
+.dl-pptx{background:#5a3fa0;color:#fff}
+.dl-pptx:hover{background:#7c5cbf}
+.dl-docx{background:#1e3a2e;color:#69db7c;border:1px solid #2d6a4f}
+.dl-docx:hover{background:#2d6a4f;color:#fff}
+.dl-back{background:transparent;color:#555;border:1px solid #2a2b3a;
+         font-size:.82rem;padding:10px}
+.dl-back:hover{color:#bbb;border-color:#555}
+.dl-status{margin-top:14px;font-size:.82rem;min-height:18px}
+.dl-status.ok{color:#69db7c}
+.dl-status.err{color:#ff6b6b}
+
+/* Spinner */
+.spin{display:inline-block;width:12px;height:12px;border:2px solid #444;
+      border-top-color:#9d7dea;border-radius:50%;animation:sp .7s linear infinite;
+      vertical-align:middle;margin-right:4px}
+@keyframes sp{to{transform:rotate(360deg)}}
