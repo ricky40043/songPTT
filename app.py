@@ -322,7 +322,8 @@ def build_pptx(slides, template_path=None):
     
     with zipfile.ZipFile(io.BytesIO(tmpl), 'r') as src:
         all_names = src.namelist()
-        slide_rels = src.read('ppt/slides/_rels/slide2.xml.rels')
+        rels_name = 'ppt/slides/_rels/slide2.xml.rels' if 'ppt/slides/_rels/slide2.xml.rels' in all_names else 'ppt/slides/_rels/slide1.xml.rels'
+        slide_rels = src.read(rels_name)
         old_slides = sorted([n for n in all_names if re.match(r'^ppt/slides/slide\d+\.xml$', n)], key=lambda x: int(re.search(r'\d+', x).group()))
         
         buf = io.BytesIO()
