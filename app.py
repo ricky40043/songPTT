@@ -318,7 +318,8 @@ def merge_consecutive(slides):
 # ── PPTX Generation (Simplified Core) ──
 def build_pptx(slides, template_path=None):
     if not template_path: template_path = TEMPLATE_PATH
-    with open(template_path, 'rb') as f: tmpl = f.read()
+    with open(template_path, 'rb') as f:
+        tmpl = f.read()
     
     with zipfile.ZipFile(io.BytesIO(tmpl), 'r') as src:
         all_names = src.namelist()
@@ -403,8 +404,13 @@ def parse_route():
         songs_fe = []
         for s in songs_raw:
             songs_fe.append({'title': s['title'], 'sections_list': [{'label': k, 'lines': v} for k, v in s['sections'].items()], 'order_line': s['order_line']})
+        data = request.json
+        template_choice = data.get('template', 'default')
+        template = TEMPLATE_PATH
+        if template_choice == 'lime':
+            template = TEMPLATE_LIME_PATH
         slides = _expand_songs_fe(songs_fe)
-        return jsonify({'songs': songs_fe, 'slides': slides})
+        return jsonify({'songs': songs_fe, 'slides': slides, 'template': template})
     except Exception as e:
         log.error(e, exc_info=True)
         return jsonify({'error': str(e)}), 500
@@ -448,16 +454,20 @@ def regenerate_route():
 
 @app.route('/convert-json', methods=['POST'])
 def convert_json_route():
-    data = request.json
-    template = TEMPLATE_PATH
-    if data.get('template') == 'lime': template = TEMPLATE_LIME_PATH
-    elif data.get('template', '').startswith('custom:'):
-        tid = data['template'].split(':')[1]
-        if tid in user_templates:
-            with tempfile.NamedTemporaryFile(suffix='.pptx', delete=False) as tmp:
-                tmp.write(user_templates[tid]); template = tmp.name
-    pptx = build_pptx(data['slides'], template)
-    return send_file(io.BytesIO(pptx), mimetype='application/vnd.openxmlformats-officedocument.presentationml.presentation', as_attachment=True, download_name='output.pptx')
+    try:
+        data = request.json
+        template = TEMPLATE_PATH
+        if data.get('template') == 'lime': template = TEMPLATE_LIME_PATH
+        elif data.get('template', '').startswith('custom:'):
+            tid = data['template'].split(':')[1]
+            if tid in user_templates:
+                with tempfile.NamedTemporaryFile(suffix='.pptx', delete=False) as tmp:
+                    tmp.write(user_templates[tid]); template = tmp.name
+        pptx = build_pptx(data['slides'], template)
+        return send_file(io.BytesIO(pptx), mimetype='application/vnd.openxmlformats-officedocument.presentationml.presentation', as_attachment=True, download_name='output.pptx')
+    except Exception as e:
+        log.error(e, exc_info=True)
+        return jsonify({'error': str(e)}), 500
 
 @app.route('/export-docx', methods=['POST'])
 def export_docx_route():

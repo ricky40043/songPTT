@@ -594,11 +594,20 @@ async function downloadPptx() {
             headers:{'Content-Type':'application/json'},
             body: JSON.stringify({slides, template})
         });
-        if (!res.ok) { const d=await res.json(); throw new Error(d.error); }
+        if (!res.ok) {
+            let errorMsg = '未知錯誤';
+            try {
+                const d = await res.json();
+                errorMsg = d.error || '伺服器錯誤';
+            } catch {
+                errorMsg = `HTTP ${res.status}: ${res.statusText}`;
+            }
+            throw new Error(errorMsg);
+        }
         const blob = await res.blob();
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        const filename = originalFiles.length > 0 ? originalFiles[0].name.replace(/\.(doc|docx)$/i,'') : 'output'; 
+        const filename = originalFiles.length > 0 ? originalFiles[0].name.replace(/\.(doc|docx)$/i,'') : 'output';
         a.download = filename + '.pptx';
         a.click();
         st.className = 'dl-status ok';
@@ -621,7 +630,16 @@ async function downloadDocx() {
             headers:{'Content-Type':'application/json'},
             body: JSON.stringify({songs})
         });
-        if (!res.ok) { const d=await res.json(); throw new Error(d.error); }
+        if (!res.ok) {
+            let errorMsg = '未知錯誤';
+            try {
+                const d = await res.json();
+                errorMsg = d.error || '伺服器錯誤';
+            } catch {
+                errorMsg = `HTTP ${res.status}: ${res.statusText}`;
+            }
+            throw new Error(errorMsg);
+        }
         const blob = await res.blob();
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
