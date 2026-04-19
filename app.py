@@ -318,32 +318,34 @@ def merge_consecutive(slides):
 # ── PPTX Generation (Simplified Core) ──
 def build_pptx(slides, template_path=None):
     if not template_path: template_path = TEMPLATE_PATH
+    bg_color = "00FF00" if template_path == TEMPLATE_LIME_PATH else None
     with open(template_path, 'rb') as f:
         tmpl = f.read()
-    
+
     with zipfile.ZipFile(io.BytesIO(tmpl), 'r') as src:
         all_names = src.namelist()
         rels_name = 'ppt/slides/_rels/slide2.xml.rels' if 'ppt/slides/_rels/slide2.xml.rels' in all_names else 'ppt/slides/_rels/slide1.xml.rels'
         slide_rels = src.read(rels_name)
         old_slides = sorted([n for n in all_names if re.match(r'^ppt/slides/slide\d+\.xml$', n)], key=lambda x: int(re.search(r'\d+', x).group()))
-        
+
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as dst:
             skip = {'ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels', '[Content_Types].xml'}
             for name in all_names:
                 if name not in skip and not name.startswith('ppt/slides/slide'):
                     dst.writestr(name, src.read(name))
-            
+
             for i, s in enumerate(slides, 1):
-                dst.writestr(f'ppt/slides/slide{i}.xml', build_slide_xml(s).encode('utf-8'))
+                dst.writestr(f'ppt/slides/slide{i}.xml', build_slide_xml(s, bg_color).encode('utf-8'))
                 dst.writestr(f'ppt/slides/_rels/slide{i}.xml.rels', slide_rels)
-            
+
             dst.writestr('ppt/presentation.xml', _rewrite_prs_xml(src.read('ppt/presentation.xml').decode(), len(slides)).encode())
             dst.writestr('ppt/_rels/presentation.xml.rels', _rewrite_prs_rels(src, len(slides)))
             dst.writestr('[Content_Types].xml', _rewrite_ct(src.read('[Content_Types].xml').decode(), old_slides, len(slides)).encode())
     return buf.getvalue()
 
-def build_slide_xml(slide):
+def build_slide_xml(slide, bg_color=None):
+    bg = f'<p:bg><p:bgPr><a:solidFill><a:srgbClr val="{bg_color}"/></a:solidFill></p:bgPr></p:bg>' if bg_color else ''
     shapes = ""
     if not slide['blank']:
         paras = []
@@ -353,7 +355,7 @@ def build_slide_xml(slide):
         if slide.get('merged_repeat', 1) > 1:
             paras.append(f'<a:p><a:pPr marR="0" rtl="0"/><a:r><a:rPr lang="zh-TW" b="1"><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:latin typeface="源泉圓體 B"/><a:ea typeface="源泉圓體 B"/></a:rPr><a:t>(x{slide["merged_repeat"]})</a:t></a:r></a:p>')
         shapes = f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>{" ".join(paras)}</p:txBody></p:sp>'
-    return f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>{shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
+    return f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>{bg}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>{shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
 
 def _esc(t): return t.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;')
 def _rewrite_prs_xml(xml, n):
