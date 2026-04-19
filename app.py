@@ -404,13 +404,8 @@ def parse_route():
         songs_fe = []
         for s in songs_raw:
             songs_fe.append({'title': s['title'], 'sections_list': [{'label': k, 'lines': v} for k, v in s['sections'].items()], 'order_line': s['order_line']})
-        data = request.json
-        template_choice = data.get('template', 'default')
-        template = TEMPLATE_PATH
-        if template_choice == 'lime':
-            template = TEMPLATE_LIME_PATH
         slides = _expand_songs_fe(songs_fe)
-        return jsonify({'songs': songs_fe, 'slides': slides, 'template': template})
+        return jsonify({'songs': songs_fe, 'slides': slides})
     except Exception as e:
         log.error(e, exc_info=True)
         return jsonify({'error': str(e)}), 500
