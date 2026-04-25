@@ -3,9 +3,10 @@
 // ═══════════════════════════════════════════════
 let songs  = [];   // source: [{title, sections_list:[{label,lines}], order_line}]
 let slides = [];   // computed: [{lines, blank, merged_repeat, ...}]
-let originalFiles = []; 
+let originalFiles = [];
 let draggedIndex = -1;
 let uploadedTemplateId = null;
+let currentAiController = null;  // AbortController for in-flight AI analysis
 
 // DOM Elements
 let dropZone, fileInput, fileChosen, parseBtn, s1Status;
@@ -54,9 +55,15 @@ function initStage1() {
     if (parseBtn) {
         parseBtn.addEventListener('click', async () => {
             if (originalFiles.length === 0) return;
+
+            // 中斷上一次尚在進行的 AI 分析
+            if (currentAiController) {
+                currentAiController.abort();
+                currentAiController = null;
+            }
+
             parseBtn.disabled = true;
-            s1Status.className = 's1-status';
-            s1Status.innerHTML = '<span class="spin"></span>解析中…';
+            showParseStatus('loading', '<span class="spin"></span>解析中…');
             try {
                 const fd = new FormData();
                 let res;
@@ -65,27 +72,137 @@ function initStage1() {
                     fd.append('file', originalFiles[0]);
                     res = await fetch('/parse', { method:'POST', body:fd });
                 } else {
-                    for (let f of originalFiles) {
-                        fd.append('files', f);
-                    }
+                    for (let f of originalFiles) fd.append('files', f);
                     res = await fetch('/parse-multiple', { method:'POST', body:fd });
                 }
                 
                 const data = await res.json();
-                if (!res.ok) throw new Error(data.error || '解析失敗');
+
+                // ── 多檔部分失敗 ──
+                if (data.parse_errors && data.parse_errors.length > 0) {
+                    const errLines = data.parse_errors.map(e =>
+                        `<li><strong>${esc(e.filename)}</strong>：${esc(e.error)}</li>`
+                    ).join('');
+                    if (data.songs.length === 0) {
+                        showParseStatus('err',
+                            `<strong>所有檔案解析失敗：</strong><ul style="margin:6px 0 0 16px">${errLines}</ul>`);
+                        parseBtn.disabled = false;
+                        return;
+                    }
+                    showParseStatus('warn',
+                        `<strong>⚠️ 部分檔案解析失敗：</strong><ul style="margin:6px 0 0 16px">${errLines}</ul>`);
+                }
+
+                if (!res.ok) {
+                    // ── 單檔錯誤：立即顯示錯誤，然後非同步起動 AI 分析 ──
+                    const errMsg = data.error || '解析失敗';
+                    const fileContent = data.file_content || '';
+                    showParseError(errMsg, null, true);  // true = 顯示 AI loading
+                    parseBtn.disabled = false;
+                    startAiAnalysis(errMsg, fileContent);  // 非同步，不阻塞
+                    return;
+                }
+
+                // ── 成功 ──
                 songs = data.songs;
                 slides = data.slides;
+                if (!data.parse_errors || data.parse_errors.length === 0) {
+                    showParseStatus('', '');
+                }
                 goStage(2);
-                s1Status.textContent = '';
             } catch(e) {
                 console.error('Parse error:', e);
-                s1Status.className = 's1-status err';
-                s1Status.textContent = '錯誤：' + e.message;
+                showParseError(e.message, null, false);
             } finally {
                 parseBtn.disabled = false;
             }
         });
     }
+}
+
+/** 非同步發起 AI 分析，支援中斷 */
+async function startAiAnalysis(errorMsg, fileContent) {
+    if (!fileContent && !errorMsg) return;
+
+    // 建立新的 AbortController
+    const controller = new AbortController();
+    currentAiController = controller;
+
+    try {
+        const res = await fetch('/analyze-error', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ error_message: errorMsg, file_content: fileContent }),
+            signal: controller.signal
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+
+        // 如果中途被 abort， controller 已被取代，直接放棄
+        if (currentAiController !== controller) return;
+
+        if (data.ai_analysis) {
+            updateAiSection(data.ai_analysis);
+        }
+    } catch(e) {
+        if (e.name === 'AbortError') {
+            console.log('AI analysis aborted (new parse started)');
+        } else {
+            console.error('AI analysis failed:', e);
+            updateAiSection(null);  // 顯示失敗狀態
+        }
+    } finally {
+        if (currentAiController === controller) currentAiController = null;
+    }
+}
+
+/** 更新已顯示错誤中的 AI 區塊內容 */
+function updateAiSection(aiText) {
+    const aiContent = document.getElementById('aiAnalysisContent');
+    const aiBlock = document.getElementById('aiAnalysisBlock');
+    if (!aiContent || !aiBlock) return;
+
+    aiBlock.classList.remove('parse-ai-loading');
+    if (aiText) {
+        aiContent.style.color = '';
+        aiContent.innerHTML = esc(aiText)
+            .replace(/\n/g, '<br>')
+            .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+    } else {
+        aiContent.style.color = '#888';
+        aiContent.textContent = 'AI 分析失敗，請稍後再試。';
+    }
+}
+
+/** 顯示解析狀態（loading / err / warn / ok / ''） */
+function showParseStatus(type, html) {
+    if (!s1Status) return;
+    s1Status.className = 's1-status' + (type ? ' ' + type : '');
+    s1Status.innerHTML = html;
+}
+
+/**
+ * 顯示結構化錯誤訊息（含 AI 分析卡片）
+ * @param {string} errorMsg - 錯誤訊息
+ * @param {string|null} aiAnalysis - AI 分析結果（null = 顯示 loading）
+ * @param {boolean} showAiBlock - 是否顯示 AI 區塊
+ */
+function showParseError(errorMsg, aiAnalysis, showAiBlock = false) {
+    if (!s1Status) return;
+    s1Status.className = 's1-status err';
+    let html = `<div class="parse-error-main">❌ ${esc(errorMsg).replace(/\n/g, '<br>')}</div>`;
+    if (showAiBlock || aiAnalysis) {
+        const loadingClass = aiAnalysis ? '' : ' parse-ai-loading';
+        const contentHtml = aiAnalysis
+            ? esc(aiAnalysis).replace(/\n/g, '<br>').replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+            : `<span class="spin"></span><span style="color:#6a90b8">正在等待 AI 診斷中…</span>
+               <div style="color:#445;font-size:.75rem;margin-top:6px">可以先重新上傳檔案，AI 分析會自動中斷</div>`;
+        html += `<div class="parse-ai-block${loadingClass}" id="aiAnalysisBlock">
+            <div class="parse-ai-label">🤖 AI 診斷</div>
+            <div class="parse-ai-content" id="aiAnalysisContent">${contentHtml}</div>
+        </div>`;
+    }
+    s1Status.innerHTML = html;
 }
 
 // ═══════════════════════════════════════════════
@@ -97,30 +214,37 @@ function esc(s) {
 
 function setFiles(fileList) {
     const validFiles = [];
+    const invalidFiles = [];
     const names = [];
     for (let f of fileList) {
         if (f.name.match(/\.(doc|docx)$/i)) {
             validFiles.push(f);
             names.push(f.name);
+        } else {
+            invalidFiles.push(f.name);
         }
     }
     
     if (validFiles.length === 0) {
-        s1Status.className = 's1-status err';
-        s1Status.textContent = '請選有效的 .doc 或 .docx 檔案';
+        const exts = invalidFiles.map(n => n.split('.').pop().toUpperCase()).join(', ');
+        showParseStatus('err', `❌ 不支援的檔案格式（${esc(exts)}）。<br>請上傳 <strong>.doc</strong> 或 <strong>.docx</strong> 格式的歌詞檔案。`);
         return;
     }
     
     if (validFiles.length > 3) {
-        s1Status.className = 's1-status err';
-        s1Status.textContent = '最多只能上傳 3 個檔案';
+        showParseStatus('err', '❌ 最多只能同時上傳 3 個檔案。');
         return;
+    }
+
+    if (invalidFiles.length > 0) {
+        showParseStatus('warn', `⚠️ 已略過 ${invalidFiles.length} 個不支援的檔案（${esc(invalidFiles.join(', '))}）。`);
+    } else {
+        showParseStatus('', '');
     }
 
     originalFiles = validFiles;
     fileChosen.textContent = names.join(', ');
     parseBtn.disabled = false;
-    s1Status.textContent = '';
 }
 
 // ═══════════════════════════════════════════════
@@ -414,7 +538,8 @@ function renderSectionPreview(si, seci) {
         inner.className = s.blank ? 'ppt-inner blank-inner' : 'ppt-inner';
 
         if (s.blank) {
-            inner.innerHTML = '<div class="slide-blank-label">空白</div>';
+            const rpt = (s.merged_repeat || 1) > 1 ? ` (x${s.merged_repeat})` : '';
+            inner.innerHTML = `<div class="slide-blank-label">空白${rpt}</div>`;
         } else {
             const lines = (s.lines||[]).map(l => {
                 const colorStyle = l.match(/[（\(]?(男生|女生|男|女)[）\)]?/) ? 'color: #FFFFFF;' : '';
@@ -487,7 +612,8 @@ function renderFullPreview() {
         };
 
         if (s.blank) {
-            inner.innerHTML = '<div class="slide-blank-label">空白</div>';
+            const rpt = (s.merged_repeat || 1) > 1 ? ` (x${s.merged_repeat})` : '';
+            inner.innerHTML = `<div class="slide-blank-label">空白${rpt}</div>`;
         } else {
             const lines = (s.lines||[]).map(l => {
                 const colorStyle = l.match(/[（\(]?(男生|女生|男|女)[）\)]?/) ? 'color: #FFFFFF;' : '';

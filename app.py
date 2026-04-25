@@ -9,6 +9,10 @@ import uuid
 from lxml import etree
 from flask import Flask, request, send_file, render_template, jsonify
 from docx import Document
+import requests
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # ─────────────────────────── Logging ─────────────────────────────────
 logging.basicConfig(
@@ -17,6 +21,67 @@ logging.basicConfig(
     datefmt='%H:%M:%S',
 )
 log = logging.getLogger('song-ppt')
+
+# ─────────────────────────── AI Error Analysis ──────────────────────
+OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', 'YOUR_API_KEY_HERE')
+OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'deepseek/deepseek-v4-flash')
+OPENROUTER_TEMPERATURE = float(os.getenv('OPENROUTER_TEMPERATURE', '0.7'))
+OPENROUTER_MAX_TOKENS = int(os.getenv('OPENROUTER_MAX_TOKENS', '1000'))
+
+PROGRAM_RULES = """
+這個程式將歌詞從 DOC/DOCX 轉換為 PowerPoint 幻燈片。
+規則：
+- 支援 .doc 和 .docx 檔案。
+- 段落格式：(A), (B) 或 A:, B: — 標籤會被標準化為大寫 ASCII。
+- 公式語法：A*2 + B*4 + 間奏 — 擴展邏輯在 expand_formula() 中。
+- 特殊規則：
+  - | 在歌詞中 = 同一張幻燈片中的換行。
+  - N個八拍 / 間奏 / 前奏 = 空白幻燈片。
+  - (男生)歌詞 / (女生)歌詞 = 前綴黃色 + 黃色歌詞。
+  - 連續相同幻燈片合併，後綴 (xN)。
+- PPTX 生成：複製 template.pptx，替換 ppt/slides/slide*.xml，更新 [Content_Types].xml 和 rels。
+- 字體硬編碼：源泉圓體 B（黃色 #FFFF00）。
+"""
+
+def analyze_error_with_ai(error_message, file_content, rules):
+    """Use OpenRouter AI to analyze file parsing errors."""
+    if not OPENROUTER_API_KEY or OPENROUTER_API_KEY == 'YOUR_API_KEY_HERE':
+        return None  # No API key configured, skip AI analysis
+    try:
+        url = "https://openrouter.ai/api/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        prompt = f"""你是一個歌詞 PowerPoint 產生工具的技術支援 AI。
+使用者上傳了一個 DOC/DOCX 歌詞檔案，但解析失敗了。
+請根據下面的錯誤訊息和檔案內容，用繁體中文給出：
+1. **錯誤原因**：為什麼解析失敗？
+2. **解決建議**：使用者應該如何修正他的檔案？
+
+格式規則（供你參考）：
+{rules}
+
+錯誤訊息：
+{error_message}
+
+檔案純文字內容（前 2000 字元）：
+{file_content[:2000]}
+
+請直接給出診斷結果，不要重複規則，語氣要友善、簡潔。"""
+        data = {
+            "model": OPENROUTER_MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": OPENROUTER_TEMPERATURE,
+            "max_tokens": OPENROUTER_MAX_TOKENS
+        }
+        response = requests.post(url, headers=headers, json=data, timeout=20)
+        response.raise_for_status()
+        result = response.json()
+        return result['choices'][0]['message']['content']
+    except Exception as e:
+        log.error(f"AI analysis failed: {e}")
+        return None  # Return None so caller can decide fallback
 
 app = Flask(__name__)
 TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), 'template.pptx')
@@ -141,8 +206,16 @@ def parse_songs(raw_text):
     return songs
 
 
-ORDER_LINE = re.compile(r'[A-Za-z]\s*[*×xX\+]\s*\d+|[A-Za-z]\d+|[A-Za-z]\s*[*×xX\+]\s*[A-Za-z]|\d+個八拍|前奏|間奏|尾奏|結尾|OUTRO|INTRO')
-SECTION_HDR = re.compile(r'^\s*[\(（]([A-Za-z0-9]+)[\)）]\s*(.*)$|^\s*([A-Za-z0-9]+)[:：]\s*(.*)$')
+ORDER_LINE = re.compile(
+    r"[A-Za-z][A-Za-z0-9']*\s*[*×xX\+]\s*\d+"
+    r"|[A-Za-z][A-Za-z0-9']*\d+"
+    r"|[A-Za-z][A-Za-z0-9']*\s*[*×xX\+]\s*[A-Za-z]"
+    r"|\d+個八拍|前奏|間奏|尾奏|結尾|OUTRO|INTRO"
+)
+SECTION_HDR = re.compile(
+    r"^\s*[\(（]([A-Za-z0-9][A-Za-z0-9'‘’ʼ′＇]*)[\)）]\s*(.*)$"
+    r"|^\s*([A-Za-z0-9][A-Za-z0-9'‘’ʼ′＇]*)[:：]\s*(.*)$"
+)
 SEPARATOR = re.compile(r'^[=\-─—*＝＊\s]{5,}$')
 
 def parse_single_song(block_lines):
@@ -168,10 +241,15 @@ def parse_single_song(block_lines):
             
             # Group 1 or 3
             raw_label = m_hdr.group(1) or m_hdr.group(3)
+            # 全形轉半形，注意保留單引號 '（用於 A' 這類變奏段落）
             cur_label = raw_label.translate(str.maketrans(
                 'ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ０１２３４５６７８９',
                 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
             )).upper()
+            # 各種引號（\u2018\u2019\u02bc\u2032\uff07）統一轉成 ASCII ' 方便後續比對
+            cur_label = cur_label.translate(str.maketrans(
+                '\u2018\u2019\u02bc\u2032\uff07', "'''''"
+            ))
             
             # Text on the same line as the label is usually metadata (e.g., '14s').
             # We ignore it unless it contains a slash indicating inline slide definitions.
@@ -251,25 +329,23 @@ def expand_formula(sections, order_line):
             slides.append({'lines': [], 'blank': True, 'label': ''})
             continue
             
-        # 2. Section with repeat: A*2, Ax3, A3, A...
-        # Also handles extra notes like A*2(男生)
-        
+        # 2. Section with repeat: A*2, Ax3, A3, A'*2...
         # Try explicit repeat first: [Label][Separator][Count][Extra]
-        m_explicit = re.match(r'^([A-Z0-9]+)\s*[*xX]\s*(\d+)(.*)$', part, re.IGNORECASE)
+        m_explicit = re.match(r"^([A-Z0-9'][A-Z0-9']*)\s*[*xX]\s*(\d+)(.*)$", part, re.IGNORECASE)
         if m_explicit:
             label, count, extra = m_explicit.group(1).upper(), int(m_explicit.group(2)), m_explicit.group(3).strip()
             _append_section(slides, sections, label, count, extra)
             continue
             
-        # Try label with joined number: A2, (B)3 -> Label=A, Count=2
-        m_joined = re.match(r'^([A-Z]+)(\d+)(.*)$', part, re.IGNORECASE)
+        # Try label with joined number: A2, A'1 -> Label=A', Count=1
+        m_joined = re.match(r"^([A-Za-z][A-Za-z0-9']*)(\d+)(.*)$", part)
         if m_joined:
             label, count, extra = m_joined.group(1).upper(), int(m_joined.group(2)), m_joined.group(3).strip()
             _append_section(slides, sections, label, count, extra)
             continue
             
-        # Finally, plain label: A, (B), A(男生)
-        m_plain = re.match(r'^([A-Z0-9]+)(.*)$', part, re.IGNORECASE)
+        # Finally, plain label: A, A', B'(副歌)
+        m_plain = re.match(r"^([A-Z0-9'][A-Z0-9']*)(.*)$", part, re.IGNORECASE)
         if m_plain:
             label, count, extra = m_plain.group(1).upper(), 1, m_plain.group(2).strip()
             _append_section(slides, sections, label, count, extra)
@@ -303,13 +379,17 @@ def merge_consecutive(slides):
     i = 0
     while i < len(slides):
         s = slides[i]
-        if s['blank']:
-            res.append(dict(s, merged_repeat=1))
-            i += 1
-            continue
         count = 1
-        while (i+count < len(slides) and not slides[i+count]['blank'] and slides[i+count]['lines'] == s['lines']):
-            count += 1
+        if s['blank']:
+            # 連續空白（間奏/八拍等）全部合併成一張
+            while i + count < len(slides) and slides[i + count]['blank']:
+                count += 1
+        else:
+            # 連續相同歌詞合併
+            while (i + count < len(slides)
+                   and not slides[i + count]['blank']
+                   and slides[i + count]['lines'] == s['lines']):
+                count += 1
         res.append(dict(s, merged_repeat=count))
         i += count
     return res
@@ -399,28 +479,61 @@ def index(): return render_template('index.html')
 def parse_route():
     f = request.files.get('file')
     if not f: return jsonify({'error': '未收到檔案'}), 400
+
+    file_bytes = b''
     try:
         file_bytes = f.read()
         lines = read_lines(file_bytes, f.filename)
         songs_raw = parse_songs(lines)
+
+        # ── 解析成功但結果為空，視為格式錯誤（立即回傳，不做 AI 分析）──
+        if not songs_raw:
+            raw_text = '\n'.join(lines)
+            error_msg = '解析後未找到任何歌曲段落。可能是檔案格式不符、沒有段落標題（如 (A) 或 A:），或順序公式完全缺失。'
+            return jsonify({
+                'error': error_msg,
+                'file_content': raw_text[:2000]  # 供前端送 /analyze-error
+            }), 400
+
         songs_fe = []
         for s in songs_raw:
             songs_fe.append({'title': s['title'], 'sections_list': [{'label': k, 'lines': v} for k, v in s['sections'].items()], 'order_line': s['order_line']})
         slides = _expand_songs_fe(songs_fe)
         return jsonify({'songs': songs_fe, 'slides': slides})
+
     except Exception as e:
         log.error(e, exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        error_msg = str(e)
+        # 立即回傳錯誤，附上純文字內容供前端送 AI 分析
+        file_content_str = file_bytes.decode('utf-8', errors='ignore')[:2000] if file_bytes else ''
+        return jsonify({
+            'error': error_msg,
+            'file_content': file_content_str
+        }), 400
+
+@app.route('/analyze-error', methods=['POST'])
+def analyze_error_route():
+    data = request.get_json()
+    error_message = data.get('error_message', '')
+    file_content = data.get('file_content', '')
+    ai_analysis = analyze_error_with_ai(error_message, file_content, PROGRAM_RULES)
+    return jsonify({'ai_analysis': ai_analysis})
 
 @app.route('/parse-multiple', methods=['POST'])
 def parse_multiple_route():
     files = request.files.getlist('files')
     all_songs, all_slides = [], []
+    errors = []
     offset = 0
     for f in files:
+        file_bytes = b''
         try:
-            lines = read_lines(f.read(), f.filename)
+            file_bytes = f.read()
+            lines = read_lines(file_bytes, f.filename)
             songs_raw = parse_songs(lines)
+            if not songs_raw:
+                errors.append({'filename': f.filename, 'error': '解析後未找到任何歌曲段落'})
+                continue
             for s in songs_raw:
                 s_fe = {'title': s['title'], 'source_filename': f.filename, 'sections_list': [{'label': k, 'lines': v} for k, v in s['sections'].items()], 'order_line': s['order_line']}
                 all_songs.append(s_fe)
@@ -430,8 +543,13 @@ def parse_multiple_route():
                     sl['song_idx'] = offset; sl['song_slide_idx'] = i
                 all_slides.extend(merged)
                 offset += 1
-        except Exception as e: log.error(e)
-    return jsonify({'songs': all_songs, 'slides': all_slides})
+        except Exception as e:
+            log.error(e)
+            errors.append({'filename': f.filename, 'error': str(e)})
+    resp = {'songs': all_songs, 'slides': all_slides}
+    if errors:
+        resp['parse_errors'] = errors
+    return jsonify(resp)
 
 def _expand_songs_fe(songs_fe):
     res = []
@@ -487,4 +605,4 @@ def upload_template_route():
     user_templates[tid] = f.read()
     return jsonify({'template_id': tid, 'filename': f.filename})
 
-if __name__ == '__main__': app.run(debug=True, port=5000)
+if __name__ == '__main__': app.run(debug=True, port=5000, threaded=True)

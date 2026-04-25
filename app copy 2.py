@@ -887,7 +887,7 @@ text-align:center;line-height:1.2;width:100%}
       <li><strong>歌詞換行：</strong>請在歌詞中加入 <code>|</code> 符號，例如 <code>第一句歌詞|第二句換行</code>，系統會自動拆分成兩行。</li>
       <li><strong>段落標籤：</strong>文件中的段落請以 <code>(A)</code>、<code>(B)</code> 或 <code>A:</code>、<code>B:</code> 等方式標記，系統會自動抓取。</li>
       <li><strong>重複次數：</strong>在順序公式中輸入 <code>A*2</code> 或 <code>A x 2</code>，表示該段落重複兩次。</li>
-      <li><strong>自動保留附註：</strong>您在順序公式中加入的附註，例如 <code>A*2 (女生)</code>，會自動顯示在該投影片的最下方，且自動轉為白色文字。</li>
+      <li><strong>自動保留附註：</strong>您在順序公式中加入的附註，例如 <code>A*2 (女生)</code>，會自動顯示在該投影片的最下方，且自動轉為黃色文字。</li>
       <li><strong>空白間奏：</strong>順序公式中寫入 <code>前奏</code>、<code>間奏</code> 或 <code>四個八拍</code>、<code>6*8</code>、<code>6X8</code> (無論數字多少)，都代表產生一張全黑的空白投影片。若帶有後綴如 <code>(15s)</code> 則系統會自動忽略不顯示該附註。</li>
     </ul>
   </div>

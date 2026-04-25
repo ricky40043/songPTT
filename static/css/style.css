@@ -130,8 +130,28 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei
 .btn-primary{background:#5a3fa0;color:#fff;display:block;width:100%;margin-top:14px}
 .btn-primary:hover{background:#7c5cbf}
 .btn-primary:disabled{background:#252535;color:#444;cursor:default}
-.s1-status{margin-top:12px;font-size:.82rem;text-align:center;min-height:18px}
+.s1-status{margin-top:12px;font-size:.82rem;text-align:left;min-height:18px}
 .s1-status.err{color:#ff6b6b}
+.s1-status.warn{color:#ffb347}
+.s1-status.loading{color:#9d7dea;text-align:center}
+
+/* ── Parse error card ── */
+.parse-error-main{
+  background:#2a1010;border:1px solid #6b2020;border-radius:8px;
+  padding:12px 14px;color:#ff8a8a;line-height:1.6;margin-bottom:10px;
+  font-size:.82rem;word-break:break-word
+}
+.parse-ai-block{
+  background:#0f1620;border:1px solid #2a3a55;border-radius:8px;
+  padding:12px 14px;margin-top:4px
+}
+.parse-ai-label{
+  font-size:.7rem;color:#5580a8;font-weight:700;margin-bottom:8px;
+  letter-spacing:.05em;text-transform:uppercase
+}
+.parse-ai-content{color:#aac4e0;font-size:.82rem;line-height:1.7;word-break:break-word}
+.parse-ai-content strong{color:#e0efff}
+.parse-ai-loading{opacity:.7}
 
 /* ══════════ Stage 2: Edit ══════════ */
 #s2{flex-direction:column}
