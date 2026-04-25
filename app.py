@@ -189,20 +189,37 @@ def parse_songs(raw_text):
     if not raw_text: return []
     text = raw_text.replace('\r\n', '\n').replace('\r', '\n')
     
-    # Split by at least THREE newlines to safely separate DIFFERENT songs, 
-    # ensuring horizontal lines like '====' within a song don't cause a split.
-    # We also fallback to double newlines if no triple ones exist.
+    log.info("開始解析文件區塊...")
+    
+    # 預處理：確保有數字標題的地方前方有空白行，幫助分塊
+    text = re.sub(r'(?m)^(\s*\d+[\.、]\s*\S.*)$', r'\n\n\n\1', text)
+    
     if '\n\n\n' in text:
         raw_blocks = [b.strip() for b in text.split('\n\n\n') if b.strip()]
+        log.info(f"偵測到三換行分隔，切分為 {len(raw_blocks)} 個區塊")
     else:
         raw_blocks = [b.strip() for b in re.split(r'\n\s*\n', text) if b.strip()]
+        log.info(f"使用雙換行分隔，切分為 {len(raw_blocks)} 個區塊")
     
     songs = []
-    for rb in raw_blocks:
+    for i, rb in enumerate(raw_blocks):
+        log.info(f"--- 處理第 {i+1} 個區塊 ---")
         lines = rb.splitlines()
-        song = parse_single_song(lines)
-        if song:
-            songs.append(song)
+        
+        # 允許在一個區塊內解析出多首歌（如果偵測到異常的段落重複）
+        while lines:
+            song, remaining_lines = parse_single_song(lines)
+            if song:
+                log.info(f"成功解析歌曲: {song['title']} (段落: {list(song['sections'].keys())})")
+                songs.append(song)
+            
+            # 避免無窮迴圈：如果剩下的 lines 沒有減少，強制離開
+            if remaining_lines and len(remaining_lines) < len(lines):
+                lines = remaining_lines
+                log.info(f"  -> 區塊內偵測到新歌曲邊界，繼續解析剩餘 {len(lines)} 行...")
+            else:
+                break
+                
     return songs
 
 
@@ -224,35 +241,56 @@ def parse_single_song(block_lines):
     order_line = ''
     cur_label = None
     cur_lyrics = []
+    
+    # 記錄已經出現過的 label（正規化後）
+    seen_labels = set()
 
-    for line in block_lines:
+    for i, line in enumerate(block_lines):
+        stripped = line.strip()
+        if not stripped: continue
+        
+        # Check boundary: Title of NEXT song (Number + Name) right after an order line or sections
+        is_numbered_title = re.match(r'^\d+[\.、]\s*\S', stripped)
+        if is_numbered_title and (title or sections):
+            log.debug(f"  [邊界偵測] 發現疑似下一首歌的標題: {stripped}")
+            if cur_label: sections[cur_label] = _clean_lyrics(cur_lyrics)
+            return {'title': title, 'sections': sections, 'order_line': order_line}, block_lines[i:]
+            
         # Ignore obvious separator lines within the block
         if SEPARATOR.match(line):
             if cur_label:
                 sections[cur_label] = _clean_lyrics(cur_lyrics)
+                log.debug(f"  [分隔線] 結束段落 {cur_label}, 共 {len(sections[cur_label])} 行")
                 cur_label = None; cur_lyrics = []
             continue
 
         # Check for Section Header (A), [B], C:
         m_hdr = SECTION_HDR.match(line)
         if m_hdr:
-            if cur_label:
-                sections[cur_label] = _clean_lyrics(cur_lyrics)
-            
-            # Group 1 or 3
             raw_label = m_hdr.group(1) or m_hdr.group(3)
-            # 全形轉半形，注意保留單引號 '（用於 A' 這類變奏段落）
-            cur_label = raw_label.translate(str.maketrans(
+            norm_label = raw_label.translate(str.maketrans(
                 'ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ０１２３４５６７８９',
                 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
             )).upper()
-            # 各種引號（\u2018\u2019\u02bc\u2032\uff07）統一轉成 ASCII ' 方便後續比對
-            cur_label = cur_label.translate(str.maketrans(
+            norm_label = norm_label.translate(str.maketrans(
                 '\u2018\u2019\u02bc\u2032\uff07', "'''''"
             ))
             
-            # Text on the same line as the label is usually metadata (e.g., '14s').
-            # We ignore it unless it contains a slash indicating inline slide definitions.
+            # Check boundary: Redefining a previous section
+            if norm_label in seen_labels:
+                log.debug(f"  [邊界偵測] 發現重複定義的段落 '{norm_label}'，判斷為下一首歌的開始")
+                if cur_label: sections[cur_label] = _clean_lyrics(cur_lyrics)
+                return {'title': title, 'sections': sections, 'order_line': order_line}, block_lines[i:]
+            
+            if cur_label:
+                sections[cur_label] = _clean_lyrics(cur_lyrics)
+                log.debug(f"  結束舊段落 {cur_label}")
+            
+            cur_label = norm_label
+            seen_labels.add(cur_label)
+            
+            log.debug(f"  發現新段落標記: {line.strip()} -> Label: {cur_label}")
+            
             suffix = (m_hdr.group(2) or m_hdr.group(4) or '').strip()
             if '/' in suffix or '／' in suffix:
                 parts = re.split(r'[/／]', suffix)
@@ -267,21 +305,32 @@ def parse_single_song(block_lines):
             is_strong = '+' in line or '*' in line or 'x' in line.lower()
             cjk_count = len(re.findall(r'[\u4e00-\u9fff]', line))
             if is_strong or (cjk_count < 10 and len(line) < 40):
+                log.debug(f"  偵測到順序公式: {line}")
                 order_line = (order_line + ' ' + line).strip() if order_line else line
                 continue
+
+        # Check boundary: Non-formula text AFTER an order line -> usually next title
+        if order_line and not cur_label and not m_hdr:
+            log.debug(f"  [邊界偵測] 公式後出現一般文字，判斷為下一首歌的開始: {stripped}")
+            if cur_label: sections[cur_label] = _clean_lyrics(cur_lyrics)
+            return {'title': title, 'sections': sections, 'order_line': order_line}, block_lines[i:]
 
         # Not label, not formula -> it's title or lyrics
         if cur_label:
             cur_lyrics.append(line)
         elif not title:
             # First non-empty, non-label line is the title
-            title = line
+            title = line.strip()
+            log.info(f"  設定歌曲標題: {title}")
 
     if cur_label:
         sections[cur_label] = _clean_lyrics(cur_lyrics)
+        log.debug(f"  結束最後一個段落 {cur_label}")
 
-    if not sections and not order_line: return None
-    return {'title': title, 'sections': sections, 'order_line': order_line}
+    if not sections and not order_line: 
+        log.debug("  區塊未偵測到有效內容")
+        return None, []
+    return {'title': title, 'sections': sections, 'order_line': order_line}, []
 
 
 def _clean_lyrics(lines):
@@ -317,9 +366,11 @@ def expand_formula(sections, order_line):
     # Pre-process: split by common delimiters and normalize
     raw_formula = _normalize_cjk_num(order_line)
     raw_formula = _full_to_half(raw_formula)
+    log.info(f"開始展開公式: {order_line}")
     
     # Split by common delimiters and spaces (including colons and commas)
     parts = [p.strip() for p in re.split(r'[\+\,，\s\>\:：]+', raw_formula) if p.strip()]
+    log.debug(f"  切分公式部分: {parts}")
     
     slides = []
     for part in parts:
