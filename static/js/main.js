@@ -112,12 +112,21 @@ function initStage1() {
                 goStage(2);
             } catch(e) {
                 console.error('Parse error:', e);
-                showParseError(e.message, null, false);
+                showParseError(getFriendlyError(e), null, false);
             } finally {
                 parseBtn.disabled = false;
             }
         });
     }
+}
+
+/** 把技術性 JS 錯誤訊息轉成使用者看得懂的中文 */
+function getFriendlyError(err) {
+    const msg = (err && err.message) ? err.message : String(err);
+    if (/Cannot (set|read) propert/.test(msg))  return '解析回應資料時發生格式錯誤，請重新上傳檔案。若問題持續，請確認檔案內容格式是否正確。';
+    if (/JSON/.test(msg))                        return '伺服器回傳格式錯誤，請稍後再試。';
+    if (/NetworkError|Failed to fetch/.test(msg)) return '網路連線錯誤，請確認網路狀態後重試。';
+    return `發生未預期的錯誤，請重新上傳檔案。\n（技術資訊：${msg}）`;
 }
 
 /** 非同步發起 AI 分析，支援中斷 */
@@ -251,7 +260,12 @@ function setFiles(fileList) {
 //  Stage navigation
 // ═══════════════════════════════════════════════
 function goStage(n) {
-    collectSongsFromDOM();
+    // 只有目前已在 Stage 2（歌曲編輯器顯示中）才同步 DOM → songs
+    // 從 Stage 1 進入 Stage 2 時不能同步，否則舊 DOM 會覆蓋剛解析的新資料
+    const s2 = document.getElementById('s2');
+    if (s2 && s2.classList.contains('active')) {
+        collectSongsFromDOM();
+    }
 
     ['s1','s2','s3','s4'].forEach((id, idx) => {
         const el = document.getElementById(id);
@@ -501,12 +515,21 @@ function renderSourcePanel2b() {
 }
 
 function collectSongsFromDOM() {
-    document.querySelectorAll('input[data-field="title"]').forEach(el => songs[+el.dataset.si].title = el.value);
-    document.querySelectorAll('input[data-field="label"]').forEach(el => songs[+el.dataset.si].sections_list[+el.dataset.seci].label = el.value.toUpperCase());
-    document.querySelectorAll('textarea[data-field="lines"]').forEach(el => songs[+el.dataset.si].sections_list[+el.dataset.seci].lines = el.value.split('\n').map(l => l.trim()).filter(l => l));
+    document.querySelectorAll('input[data-field="title"]').forEach(el => {
+        const si = +el.dataset.si;
+        if (songs[si]) songs[si].title = el.value;
+    });
+    document.querySelectorAll('input[data-field="label"]').forEach(el => {
+        const si = +el.dataset.si, seci = +el.dataset.seci;
+        if (songs[si] && songs[si].sections_list[seci]) songs[si].sections_list[seci].label = el.value.toUpperCase();
+    });
+    document.querySelectorAll('textarea[data-field="lines"]').forEach(el => {
+        const si = +el.dataset.si, seci = +el.dataset.seci;
+        if (songs[si] && songs[si].sections_list[seci]) songs[si].sections_list[seci].lines = el.value.split('\n').map(l => l.trim()).filter(l => l);
+    });
     document.querySelectorAll('textarea[data-field="order_line"]').forEach(el => {
-        songs[+el.dataset.si].order_line = el.value;
-        checkOrderWarning();
+        const si = +el.dataset.si;
+        if (songs[si]) { songs[si].order_line = el.value; checkOrderWarning(); }
     });
 }
 
