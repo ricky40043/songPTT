@@ -131,7 +131,17 @@ function initStage1() {
                 if (!data.parse_errors || data.parse_errors.length === 0) {
                     showParseStatus('', '');
                 }
-                goStage(2);
+                // 偵測全形英文，詢問是否轉換
+                if (songsHaveFullWidthEnglish(songs)) {
+                    showFullWidthModal({
+                        message: '段落標籤或順序公式中含有全形英文字母<br>（例：<code>（Ａ）</code>、<code>Ｂ＊２</code>）。<br>建議轉換為半形以確保正確展開，是否自動轉換？',
+                        showSuppress: false,
+                        onConfirm: () => { convertSongsFullToHalf(songs); goStage(2); },
+                        onSkip:    () => { goStage(2); }
+                    });
+                } else {
+                    goStage(2);
+                }
             } catch(e) {
                 console.error('Parse error:', e);
                 showParseError(getFriendlyError(e), null, false);
@@ -241,6 +251,82 @@ function showParseError(errorMsg, aiAnalysis, showAiBlock = false) {
 // ═══════════════════════════════════════════════
 function esc(s) {
     return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ── 全形/半形 helpers ──
+function fullToHalf(str) {
+    return String(str||'').replace(/[Ａ-Ｚａ-ｚ０-９＋＊]/g, c =>
+        String.fromCharCode(c.charCodeAt(0) - 0xFEE0)
+    );
+}
+function hasFullWidthEnglish(str) {
+    return /[Ａ-Ｚａ-ｚ]/.test(str||'');
+}
+function songsHaveFullWidthEnglish(list) {
+    return list.some(s =>
+        hasFullWidthEnglish(s.order_line) ||
+        (s.sections_list||[]).some(sec => hasFullWidthEnglish(sec.label))
+    );
+}
+function orderLinesHaveFullWidth(list) {
+    return list.some(s => hasFullWidthEnglish(s.order_line));
+}
+function convertSongsFullToHalf(list) {
+    list.forEach(s => {
+        if (s.order_line) s.order_line = fullToHalf(s.order_line);
+        (s.sections_list||[]).forEach(sec => {
+            if (sec.label) sec.label = fullToHalf(sec.label).toUpperCase();
+        });
+    });
+}
+function convertOrderLinesFullToHalf(list) {
+    list.forEach(s => {
+        if (s.order_line) s.order_line = fullToHalf(s.order_line);
+    });
+}
+
+/**
+ * 顯示全形英文警告 Modal
+ * opts.message      - 說明文字（HTML）
+ * opts.showSuppress - 是否顯示「不再顯示」checkbox
+ * opts.onConfirm(suppress) - 使用者選「是，自動轉換」
+ * opts.onSkip(suppress)    - 使用者選「略過」
+ */
+function showFullWidthModal(opts) {
+    const overlay = document.createElement('div');
+    overlay.className = 'fw-modal-overlay';
+
+    const suppressId = 'fw-suppress-chk';
+    overlay.innerHTML = `
+        <div class="fw-modal">
+            <div class="fw-modal-title">⚠️ 偵測到全形英文字母</div>
+            <div class="fw-modal-msg">${opts.message}</div>
+            ${opts.showSuppress ? `
+            <label class="fw-modal-suppress">
+                <input type="checkbox" id="${suppressId}">
+                不再顯示此提示
+            </label>` : ''}
+            <div class="fw-modal-btns">
+                <button class="fw-btn-skip" id="fw-skip">略過</button>
+                <button class="fw-btn-confirm" id="fw-confirm">是，自動轉換</button>
+            </div>
+        </div>`;
+
+    document.body.appendChild(overlay);
+
+    const getSup = () => opts.showSuppress && document.getElementById(suppressId)?.checked;
+
+    document.getElementById('fw-confirm').onclick = () => {
+        overlay.remove();
+        opts.onConfirm(getSup());
+    };
+    document.getElementById('fw-skip').onclick = () => {
+        overlay.remove();
+        opts.onSkip(getSup());
+    };
+    overlay.addEventListener('click', e => {
+        if (e.target === overlay) { overlay.remove(); opts.onSkip(getSup()); }
+    });
 }
 
 function setFiles(fileList) {
@@ -407,16 +493,11 @@ async function resetSlide(slideIdx) {
     }
 }
 
-async function regenerate() {
-    const hasEdited = slides.some(s => s.edited);
-    if (hasEdited) {
-        if(!confirm('重新產生會覆蓋您在投影片上的直接修改（段落內容則不會流失），確定嗎？')) return;
-    }
+async function doRegenerate() {
     const btn = document.getElementById('regenBtn');
     btn.disabled = true;
     btn.innerHTML = '<span class="spin"></span>產生中…';
     try {
-        collectSongsFromDOM();
         const res = await fetch('/regenerate', {
             method: 'POST',
             headers: {'Content-Type':'application/json'},
@@ -434,6 +515,34 @@ async function regenerate() {
         btn.disabled = false;
         btn.textContent = '↺ 重新產生';
     }
+}
+
+async function regenerate() {
+    const hasEdited = slides.some(s => s.edited);
+    if (hasEdited) {
+        if(!confirm('重新產生會覆蓋您在投影片上的直接修改（段落內容則不會流失），確定嗎？')) return;
+    }
+    collectSongsFromDOM();
+
+    const suppressed = localStorage.getItem('suppress_fw_regen') === '1';
+    if (!suppressed && orderLinesHaveFullWidth(songs)) {
+        showFullWidthModal({
+            message: '順序公式中含有全形英文字母<br>（例：<code>Ａ＊２</code>）。<br>是否自動轉換為半形再產生？',
+            showSuppress: true,
+            onConfirm: (sup) => {
+                if (sup) localStorage.setItem('suppress_fw_regen', '1');
+                convertOrderLinesFullToHalf(songs);
+                renderSourcePanel2b();
+                doRegenerate();
+            },
+            onSkip: (sup) => {
+                if (sup) localStorage.setItem('suppress_fw_regen', '1');
+                doRegenerate();
+            }
+        });
+        return;
+    }
+    doRegenerate();
 }
 
 // ═══════════════════════════════════════════════

@@ -303,6 +303,30 @@ text-align:center;line-height:1.2;width:100%}
 .dl-status.ok{color:#69db7c}
 .dl-status.err{color:#ff6b6b}
 
+/* ══════════ Full-width Warning Modal ══════════ */
+.fw-modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9999;
+                  display:flex;align-items:center;justify-content:center;
+                  animation:fadeInOverlay .15s ease}
+@keyframes fadeInOverlay{from{opacity:0}to{opacity:1}}
+.fw-modal{background:#1a1b26;border:1px solid #3a2b5a;border-radius:14px;
+          padding:28px 28px 24px;max-width:400px;width:90%;
+          animation:slideUpModal .18s ease}
+@keyframes slideUpModal{from{transform:translateY(12px);opacity:0}to{transform:translateY(0);opacity:1}}
+.fw-modal-title{font-size:1rem;font-weight:700;color:#e0d8ff;margin-bottom:10px}
+.fw-modal-msg{font-size:.84rem;color:#aaa;line-height:1.6;margin-bottom:20px}
+.fw-modal-msg code{background:#10111a;padding:1px 5px;border-radius:3px;color:#c4b0ff;font-family:monospace}
+.fw-modal-suppress{display:flex;align-items:center;gap:8px;margin-bottom:20px;cursor:pointer;
+                   font-size:.8rem;color:#666}
+.fw-modal-suppress input{accent-color:#7c5cbf;cursor:pointer}
+.fw-modal-suppress:hover{color:#aaa}
+.fw-modal-btns{display:flex;gap:10px;justify-content:flex-end}
+.fw-btn-skip{padding:8px 18px;background:transparent;border:1px solid #2a2b3a;
+             border-radius:7px;color:#888;font-size:.82rem;cursor:pointer}
+.fw-btn-skip:hover{border-color:#555;color:#ccc}
+.fw-btn-confirm{padding:8px 18px;background:#5a3fa0;border:none;
+                border-radius:7px;color:#fff;font-size:.82rem;cursor:pointer;font-weight:600}
+.fw-btn-confirm:hover{background:#7c5cbf}
+
 /* Spinner */
 .spin{display:inline-block;width:12px;height:12px;border:2px solid #444;
       border-top-color:#9d7dea;border-radius:50%;animation:sp .7s linear infinite;
