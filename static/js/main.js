@@ -17,7 +17,24 @@ let dropZone, fileInput, fileChosen, parseBtn, s1Status;
 document.addEventListener('DOMContentLoaded', () => {
     console.log('DOM Content Loaded. Initializing app...');
     initStage1();
-    
+
+    // 設定初始歷史狀態，讓上一頁可以回到 Stage 1 而不是離開網頁
+    history.replaceState({stage: 1}, '');
+
+    // 瀏覽器上一頁 / 下一頁時，還原對應的 stage
+    window.addEventListener('popstate', (e) => {
+        const stage = (e.state && e.state.stage) ? e.state.stage : 1;
+        goStageInternal(stage);
+    });
+
+    // 有資料時，重新整理或關分頁前顯示瀏覽器警告
+    window.addEventListener('beforeunload', (e) => {
+        if (hasDirtyData()) {
+            e.preventDefault();
+            e.returnValue = '';
+        }
+    });
+
     // Initialize custom template events
     const customRadio = document.getElementById('customTemplateRadio');
     if (customRadio) {
@@ -55,6 +72,11 @@ function initStage1() {
     if (parseBtn) {
         parseBtn.addEventListener('click', async () => {
             if (originalFiles.length === 0) return;
+
+            // 有編輯中的資料時，先詢問是否確定覆蓋
+            if (hasDirtyData()) {
+                if (!confirm('目前已有編輯中的資料，重新解析將會覆蓋現有內容。\n確定繼續？')) return;
+            }
 
             // 中斷上一次尚在進行的 AI 分析
             if (currentAiController) {
@@ -256,10 +278,45 @@ function setFiles(fileList) {
     parseBtn.disabled = false;
 }
 
+/** 判斷目前是否有值得保留的資料（有歌詞、歌名或順序公式任一不為空） */
+function hasDirtyData() {
+    return songs.length > 0 && songs.some(s =>
+        s.title.trim() ||
+        (s.order_line && s.order_line.trim()) ||
+        s.sections_list.some(sec => sec.lines.length > 0)
+    );
+}
+
+function startManual() {
+    if (hasDirtyData()) {
+        if (!confirm('目前已有資料，手動製作將清空現有內容。\n確定繼續？')) return;
+    }
+    if (currentAiController) {
+        currentAiController.abort();
+        currentAiController = null;
+    }
+    songs = [{title: '', sections_list: [{label: 'A', lines: []}], order_line: ''}];
+    slides = [];
+    originalFiles = [];
+    goStage(2);
+}
+
+function addSong() {
+    collectSongsFromDOM();
+    songs.push({title: '', sections_list: [{label: 'A', lines: []}], order_line: ''});
+    renderSourcePanel2a();
+    setTimeout(() => {
+        const tas = document.querySelectorAll('.sec-lyrics-ta');
+        if (tas.length > 0) tas[tas.length - 1].focus();
+    }, 50);
+}
+
 // ═══════════════════════════════════════════════
 //  Stage navigation
 // ═══════════════════════════════════════════════
-function goStage(n) {
+
+/** 純 DOM 切換，不推 history（供 popstate 回呼使用） */
+function goStageInternal(n) {
     // 只有目前已在 Stage 2（歌曲編輯器顯示中）才同步 DOM → songs
     // 從 Stage 1 進入 Stage 2 時不能同步，否則舊 DOM 會覆蓋剛解析的新資料
     const s2 = document.getElementById('s2');
@@ -271,7 +328,7 @@ function goStage(n) {
         const el = document.getElementById(id);
         if (el) el.classList.toggle('active', (idx+1) === n);
     });
-    
+
     [1,2,3,4].forEach((num) => {
         const st = document.getElementById('st'+num);
         if(st) {
@@ -305,6 +362,12 @@ function goStage(n) {
         const st = document.getElementById('dlStatus');
         if (st) st.textContent = '';
     }
+}
+
+/** 切換 stage 並記錄瀏覽器歷史，使上一頁可以回到前一個 stage */
+function goStage(n) {
+    goStageInternal(n);
+    history.pushState({stage: n}, '');
 }
 
 // ═══════════════════════════════════════════════
@@ -422,6 +485,12 @@ function renderSourcePanel2a() {
 
         panel.appendChild(block);
     });
+
+    const addSongBtn = document.createElement('button');
+    addSongBtn.className = 'add-song-btn';
+    addSongBtn.textContent = '＋ 新增歌曲';
+    addSongBtn.onclick = () => addSong();
+    panel.appendChild(addSongBtn);
 }
 
 function buildSecBlock(si, seci, sec) {

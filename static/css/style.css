@@ -131,6 +131,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei
 .btn-primary:hover{background:#7c5cbf}
 .btn-primary:disabled{background:#252535;color:#444;cursor:default}
 .s1-status{margin-top:12px;font-size:.82rem;text-align:left;min-height:18px}
+.s1-divider{display:flex;align-items:center;gap:10px;margin:14px 0 0;color:#444;font-size:.8rem}
+.s1-divider::before,.s1-divider::after{content:'';flex:1;height:1px;background:#2a2b3a}
+.btn-manual{background:transparent;color:#9d7dea;border:1px solid #5a3fa0;
+            display:block;width:100%;margin-top:10px}
+.btn-manual:hover{background:#2a1f50;border-color:#7c5cbf;color:#c4b0ff}
 .s1-status.err{color:#ff6b6b}
 .s1-status.warn{color:#ffb347}
 .s1-status.loading{color:#9d7dea;text-align:center}
@@ -212,6 +217,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei
              border-radius:5px;color:#888;cursor:pointer;font-size:.75rem;
              text-align:center;transition:all .2s}
 .add-sec-btn:hover{border-color:#5a3fa0;color:#9d7dea}
+.add-song-btn{padding:8px 14px;background:#1a1b26;border:1px dashed #2a2b3a;
+              border-radius:7px;color:#555;cursor:pointer;font-size:.78rem;
+              text-align:center;transition:all .2s;width:100%}
+.add-song-btn:hover{border-color:#5a3fa0;color:#9d7dea;background:#1a1f35}
 
 .regen-hint{font-size:.72rem;color:#444;text-align:center;padding:4px 0}
 
