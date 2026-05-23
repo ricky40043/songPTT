@@ -11,6 +11,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          ping: ${{ secrets.SERVER_HOST }}
+
       - name: Deploy songPTT through SSH
         uses: appleboy/ssh-action@v1.0.3
         with:
