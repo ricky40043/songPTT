@@ -1,0 +1,8 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      - PORT=5000
+    ports:
+      - "19500:5000"
