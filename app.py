@@ -482,9 +482,9 @@ def build_slide_xml(slide, bg_color=None):
         paras = []
         for l in slide['lines']:
             color = "FFFFFF" if re.search(r'[（\(]?(男生|女生|男|女)[）\)]?', l) else "FFFF00"
-            paras.append(f'<a:p><a:pPr marR="0" rtl="0"/><a:r><a:rPr lang="zh-TW" b="1"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:latin typeface="源泉圓體 B"/><a:ea typeface="源泉圓體 B"/></a:rPr><a:t>{_esc(l)}</a:t></a:r></a:p>')
+            paras.append(f'<a:p><a:pPr marR="0" rtl="0"/><a:r><a:rPr lang="zh-TW" b="1"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:latin typeface="GenSenRounded2TW-B"/><a:ea typeface="GenSenRounded2TW-B"/></a:rPr><a:t>{_esc(l)}</a:t></a:r></a:p>')
         if slide.get('merged_repeat', 1) > 1:
-            paras.append(f'<a:p><a:pPr marR="0" rtl="0"/><a:r><a:rPr lang="zh-TW" b="1"><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:latin typeface="源泉圓體 B"/><a:ea typeface="源泉圓體 B"/></a:rPr><a:t>(x{slide["merged_repeat"]})</a:t></a:r></a:p>')
+            paras.append(f'<a:p><a:pPr marR="0" rtl="0"/><a:r><a:rPr lang="zh-TW" b="1"><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:latin typeface="GenSenRounded2TW-B"/><a:ea typeface="GenSenRounded2TW-B"/></a:rPr><a:t>(x{slide["merged_repeat"]})</a:t></a:r></a:p>')
         shapes = f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>{" ".join(paras)}</p:txBody></p:sp>'
     return f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>{bg}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>{shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
 
