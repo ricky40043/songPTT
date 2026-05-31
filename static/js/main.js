@@ -610,14 +610,50 @@ function buildSecBlock(si, seci, sec) {
 
     const header = document.createElement('div');
     header.className = 'sec-header';
-    header.innerHTML = `
-        <input class="sec-label-input" type="text" maxlength="4"
-               value="${esc(sec.label)}" placeholder="A"
-               data-si="${si}" data-seci="${seci}" data-field="label"
-               oninput="this.value = this.value.toUpperCase()">
-        <span style="font-size:.7rem;color:#444">段落</span>
-        <button class="sec-del-btn" onclick="deleteSection(${si},${seci})">刪除</button>
-    `;
+
+    const labelInput = document.createElement('input');
+    labelInput.className = 'sec-label-input';
+    labelInput.type = 'text';
+    labelInput.maxLength = 4;
+    labelInput.value = sec.label;
+    labelInput.placeholder = 'A';
+    labelInput.dataset.si = si;
+    labelInput.dataset.seci = seci;
+    labelInput.dataset.field = 'label';
+    labelInput.addEventListener('input', () => {
+        labelInput.value = labelInput.value.toUpperCase();
+    });
+    labelInput.addEventListener('blur', () => {
+        if (hasFullWidthEnglish(labelInput.value)) {
+            showFullWidthModal({
+                message: '段落標籤含有全形英文字母<br>（例：<code>Ａ</code>、<code>Ｂ</code>）。<br>是否自動轉換為半形？',
+                showSuppress: false,
+                onConfirm: () => {
+                    labelInput.value = fullToHalf(labelInput.value).toUpperCase();
+                    // 同步回 songs 資料
+                    const s = +labelInput.dataset.si, sec_i = +labelInput.dataset.seci;
+                    if (songs[s] && songs[s].sections_list[sec_i]) {
+                        songs[s].sections_list[sec_i].label = labelInput.value;
+                    }
+                },
+                onSkip: () => {}
+            });
+        }
+    });
+
+    const secSpan = document.createElement('span');
+    secSpan.style.cssText = 'font-size:.7rem;color:#444';
+    secSpan.textContent = '段落';
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'sec-del-btn';
+    delBtn.textContent = '刪除';
+    delBtn.onclick = () => deleteSection(si, seci);
+
+    header.appendChild(labelInput);
+    header.appendChild(secSpan);
+    header.appendChild(delBtn);
+
     const ta = document.createElement('textarea');
     ta.className = 'sec-lyrics-ta';
     ta.rows = Math.max(3, sec.lines.length + 1);
@@ -641,6 +677,15 @@ function buildSecBlock(si, seci, sec) {
 function addSection(si) {
     songs[si].sections_list.push({label:'?', lines:[]});
     renderSourcePanel2a();
+    // 聚焦到新段落的 label 欄位，讓使用者直接輸入（並觸發 blur 全形偵測）
+    setTimeout(() => {
+        const labels = document.querySelectorAll(`input.sec-label-input[data-si="${si}"]`);
+        if (labels.length > 0) {
+            const newLabel = labels[labels.length - 1];
+            newLabel.focus();
+            newLabel.select();
+        }
+    }, 50);
 }
 
 function deleteSection(si, seci) {
