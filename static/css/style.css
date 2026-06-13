@@ -225,7 +225,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei
 .regen-hint{font-size:.72rem;color:#444;text-align:center;padding:4px 0}
 
 /* ── Right: Slide preview ── */
-.preview-panel{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:0}
+.preview-panel{flex:1;overflow-y:auto;padding:0 14px 14px;display:flex;flex-direction:column;gap:0}
 .preview-panel::-webkit-scrollbar{width:4px}
 .preview-panel::-webkit-scrollbar-thumb{background:#2f3050;border-radius:4px}
 .preview-header{font-size:.75rem;color:#555;padding-bottom:10px;flex-shrink:0}
@@ -248,10 +248,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei
 /* Slide thumbnail grid - shared base */
 .slide-grid{display:grid;gap:20px;padding-bottom:20px}
 
-/* Stage 2 specific: Big preview (480x270) */
-#slideGrid2a { grid-template-columns: repeat(auto-fill, 480px); gap:30px; }
-#slideGrid2a .ppt-outer { width:480px; height:270px; }
-#slideGrid2a .ppt-inner { transform: scale(0.5); }
+/* Stage 2 specific: 固定 2 欄（第1頁左、第2頁右、第3頁換下一排），
+   投影片寬度自適應欄寬，內層縮放由 JS 依實際寬度設定 */
+#slideGrid2a { grid-template-columns: repeat(2, minmax(280px, 520px)); gap:24px; justify-content:start; }
+#slideGrid2a .ppt-outer { width:100%; aspect-ratio:16/9; height:auto; }
+#slideGrid2a .ppt-inner { transform-origin: top left; }
 
 /* Stage 3 specific: Small preview (220x124) - fits 4 per row */
 #slideGrid2b { grid-template-columns: repeat(auto-fill, 220px); gap:12px; }
@@ -326,6 +327,48 @@ text-align:center;line-height:1.2;width:100%}
 .fw-btn-confirm{padding:8px 18px;background:#5a3fa0;border:none;
                 border-radius:7px;color:#fff;font-size:.82rem;cursor:pointer;font-weight:600}
 .fw-btn-confirm:hover{background:#7c5cbf}
+
+/* ══════════ Inline slide editing（直接在投影片上改字/變色/分欄）══════════ */
+.ppt-inner .slide-text[contenteditable]{outline:none;cursor:text;caret-color:#fff;min-height:1.2em}
+.ppt-inner .slide-text ::selection{background:rgba(124,92,191,.6)}
+.ppt-outer.editing{border-color:#7c5cbf;box-shadow:0 0 0 3px rgba(124,92,191,.55)}
+
+/* 兩欄排版（置頂，跟單欄同高度） */
+.ppt-inner .slide-cols{display:flex;width:100%;gap:48px;align-items:flex-start}
+.ppt-inner .slide-cols .slide-col{flex:1;min-width:0}
+
+/* 空白頁標籤（有文字時自動隱藏） */
+.blank-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  pointer-events:none}
+.ppt-inner:not(.blank-inner) .blank-overlay{display:none}
+
+/* 標題說明 + 色票工具列：一起固定在預覽區最上方（捲動不消失）。
+   負外距+補回內距，蓋住 preview-panel 的 padding，避免投影片從上緣空隙露出 */
+.preview-sticky-top{position:sticky;top:0;z-index:30;flex-shrink:0;
+  background:#0e0f14;margin:0 -14px 0;padding:14px 14px 0}
+.palette-bar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;
+  background:#1c1d2e;border:1px solid #3a3b5a;border-radius:10px;
+  padding:9px 14px;margin-bottom:14px;
+  box-shadow:0 4px 14px rgba(0,0,0,.45)}
+.pb-label{font-size:.8rem;color:#b8a0ff;font-weight:700;margin-right:4px;white-space:nowrap}
+.pb-swatch{width:24px;height:24px;border-radius:6px;border:2px solid #2a2b3a;cursor:pointer;
+  padding:0;flex-shrink:0;transition:transform .1s,border-color .1s}
+.pb-swatch:hover{transform:scale(1.2);border-color:#fff}
+.pb-custom{position:relative;width:24px;height:24px;border-radius:6px;border:2px dashed #666;
+  display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:14px;
+  color:#999;flex-shrink:0}
+.pb-custom:hover{border-color:#9d7dea;color:#c4b0ff}
+.pb-custom input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+.pb-sep{width:1px;height:22px;background:#3a3b5a;margin:0 4px;flex-shrink:0}
+.pb-colsplit{font-size:.78rem;padding:5px 13px;background:#2a2b3a;border:1px solid #3a3b4a;
+  border-radius:6px;color:#ddd;cursor:pointer;white-space:nowrap;flex-shrink:0}
+.pb-colsplit:hover{background:#3a3b50;color:#fff}
+.pb-hint{font-size:.7rem;color:#667;margin-left:auto}
+.pb-hint-warn{color:#ffb347 !important;font-weight:700}
+
+/* 拖曳把手（第 3 階段排序） */
+.slide-num-label.drag-handle{cursor:grab}
+.slide-num-label.drag-handle:active{cursor:grabbing}
 
 /* Spinner */
 .spin{display:inline-block;width:12px;height:12px;border:2px solid #444;

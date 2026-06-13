@@ -90,7 +90,10 @@
   <div class="edit-layout">
     <div class="source-panel" id="sourcePanel2a"></div>
     <div class="preview-panel" id="previewPanel2a">
-      <div class="preview-header" id="previewHeader2a">段落即時預覽</div>
+      <div class="preview-sticky-top">
+        <div class="preview-header" id="previewHeader2a">段落即時預覽</div>
+        <div id="paletteBar2a"></div>
+      </div>
       <div id="orderWarning2a" class="order-warning-banner" style="display:none">
         ⚠️ 未偵測到順序公式！這會導致無法自動展開投影片。請在左側下方手動填寫。
       </div>
@@ -105,7 +108,7 @@
     <div class="toolbar-left">
       <button class="tb-btn" onclick="goStage(2)">← 返回段落</button>
       <button class="tb-btn accent" id="regenBtn" onclick="regenerate()">↺ 重新產生</button>
-      <span class="regen-hint" id="regenHint">根據順序重新展開 (拖曳縮圖排序，點擊可直接修改文字)</span>
+      <span class="regen-hint" id="regenHint">根據順序重新展開 (拖曳編號排序・點投影片直接改字・選字後點色票變色・可分兩欄)</span>
     </div>
     <div class="toolbar-right">
       <span class="slide-count-badge" id="slideCountBadge">0 張</span>
@@ -115,7 +118,10 @@
   <div class="edit-layout">
     <div class="source-panel" id="sourcePanel2b"></div>
     <div class="preview-panel" id="previewPanel2b">
-      <div class="preview-header" id="previewHeader2b">投影片預覽</div>
+      <div class="preview-sticky-top">
+        <div class="preview-header" id="previewHeader2b">投影片預覽</div>
+        <div id="paletteBar2b"></div>
+      </div>
       <div id="orderWarning2b" class="order-warning-banner" style="display:none">
         ⚠️ 順序公式為空。投影片無法展開，請點擊左側重新填寫公式並按「重新產生」。
       </div>

@@ -410,17 +410,42 @@ def _append_section(slides, sections, label, count, extra_text=""):
     groups = _split_to_slides(lyrics)
     for _ in range(count):
         for g in groups:
-            final_g = list(g)
+            final_g = list(g['lines'])
             if extra_text and re.search(r'[（\(]?(男生|女生|男|女)[）\)]?', extra_text):
                 final_g.append(extra_text)
-            slides.append({'lines': final_g, 'blank': False, 'label': label})
+            slides.append({'lines': final_g, 'lines2': g.get('lines2'),
+                           'blank': False, 'label': label})
+
+
+def _split_runs(runs, pattern):
+    """Split rich runs on a regex into run groups, keeping colors."""
+    parts = [[]]
+    for r in runs:
+        chunks = re.split(pattern, str(r.get('text', '')))
+        for ci, c in enumerate(chunks):
+            if ci > 0:
+                parts.append([])
+            if c:
+                parts[-1].append({'text': c, 'color': r.get('color')})
+    return parts
 
 
 def _split_to_slides(lyrics):
+    """One lyric line = one slide. || splits left/right columns, | splits lines."""
     res = []
     for line in lyrics:
-        parts = [p.strip() for p in re.split(r'[|｜]', line) if p.strip()]
-        if parts: res.append(parts)
+        if isinstance(line, dict) and line.get('runs'):
+            cols = [[{'runs': p} for p in _split_runs(cr, r'[|｜]')
+                     if ''.join(x['text'] for x in p).strip()]
+                    for cr in _split_runs(line['runs'], r'[|｜]{2}')]
+        else:
+            cols = [[p.strip() for p in re.split(r'[|｜]', c) if p.strip()]
+                    for c in re.split(r'[|｜]{2}', str(line))]
+        if len(cols) > 1:
+            if cols[0] or cols[1]:
+                res.append({'lines': cols[0], 'lines2': cols[1]})
+        elif cols and cols[0]:
+            res.append({'lines': cols[0], 'lines2': None})
     return res
 
 
@@ -439,7 +464,8 @@ def merge_consecutive(slides):
             # 連續相同歌詞合併
             while (i + count < len(slides)
                    and not slides[i + count]['blank']
-                   and slides[i + count]['lines'] == s['lines']):
+                   and slides[i + count]['lines'] == s['lines']
+                   and slides[i + count].get('lines2') == s.get('lines2')):
                 count += 1
         res.append(dict(s, merged_repeat=count))
         i += count
@@ -459,6 +485,11 @@ def build_pptx(slides, template_path=None):
         slide_rels = src.read(rels_name)
         old_slides = sorted([n for n in all_names if re.match(r'^ppt/slides/slide\d+\.xml$', n)], key=lambda x: int(re.search(r'\d+', x).group()))
 
+        prs_xml_str = src.read('ppt/presentation.xml').decode()
+        m_sz = re.search(r'<p:sldSz[^>]*cx="(\d+)"[^>]*cy="(\d+)"', prs_xml_str)
+        sld_size = (int(m_sz.group(1)), int(m_sz.group(2))) if m_sz else (12192000, 6858000)
+        title_geom, title_sz = _title_geom(src, sld_size)
+
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as dst:
             skip = {'ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels', '[Content_Types].xml'}
@@ -467,25 +498,142 @@ def build_pptx(slides, template_path=None):
                     dst.writestr(name, src.read(name))
 
             for i, s in enumerate(slides, 1):
-                dst.writestr(f'ppt/slides/slide{i}.xml', build_slide_xml(s, bg_color).encode('utf-8'))
+                dst.writestr(f'ppt/slides/slide{i}.xml',
+                             build_slide_xml(s, bg_color, sld_size, title_geom, title_sz).encode('utf-8'))
                 dst.writestr(f'ppt/slides/_rels/slide{i}.xml.rels', slide_rels)
 
-            dst.writestr('ppt/presentation.xml', _rewrite_prs_xml(src.read('ppt/presentation.xml').decode(), len(slides)).encode())
+            dst.writestr('ppt/presentation.xml', _rewrite_prs_xml(prs_xml_str, len(slides)).encode())
             dst.writestr('ppt/_rels/presentation.xml.rels', _rewrite_prs_rels(src, len(slides)))
             dst.writestr('[Content_Types].xml', _rewrite_ct(src.read('[Content_Types].xml').decode(), old_slides, len(slides)).encode())
     return buf.getvalue()
 
-def build_slide_xml(slide, bg_color=None):
+def _norm_color(c, default="FFFF00"):
+    """Accept '#FFFF00' / 'FFFF00' from frontend; fall back to default yellow."""
+    if not c: return default
+    c = str(c).lstrip('#').upper()
+    return c if re.fullmatch(r'[0-9A-F]{6}', c) else default
+
+
+def _run_xml(text, color, sz=None):
+    sz_attr = f' sz="{sz}"' if sz else ''
+    return (f'<a:r><a:rPr lang="zh-TW"{sz_attr} b="1"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill>'
+            f'<a:latin typeface="GenSenRounded2TW-B"/><a:ea typeface="GenSenRounded2TW-B"/></a:rPr>'
+            f'<a:t>{_esc(text)}</a:t></a:r>')
+
+
+def _line_para_xml(l, sz=None, ctr=False):
+    """A line is either a plain string (legacy: auto white for 男/女聲提示) or
+    a rich dict {'runs': [{'text','color'}]} edited in the slide editor."""
+    algn = ' algn="ctr"' if ctr else ''
+    ppr = f'<a:pPr marR="0" rtl="0"{algn}/>'
+    if isinstance(l, dict):
+        runs = ''.join(_run_xml(r.get('text', ''), _norm_color(r.get('color')), sz)
+                       for r in l.get('runs', []) if r.get('text'))
+        if not runs:
+            runs = _run_xml('', 'FFFF00', sz)
+        return f'<a:p>{ppr}{runs}</a:p>'
+    color = "FFFFFF" if re.search(r'[（\(]?(男生|女生|男|女)[）\)]?', l) else "FFFF00"
+    return f'<a:p>{ppr}{_run_xml(l, color, sz)}</a:p>'
+
+
+def _title_geom(src, sld_size):
+    """Resolve title placeholder geometry (x, y, cx, cy) and font size from the
+    template's layout/master chain, so two-column boxes match the single-column
+    title exactly (same top position, same font size)."""
+    cx, cy = sld_size
+    geom = None
+    sz = None
+    try:
+        names = src.namelist()
+        chain = []
+        rels_name = 'ppt/slides/_rels/slide1.xml.rels'
+        if rels_name in names:
+            m = re.search(r'Target="\.\./(slideLayouts/slideLayout\d+\.xml)"',
+                          src.read(rels_name).decode())
+            if m:
+                layout = 'ppt/' + m.group(1)
+                chain.append(layout)
+                lay_rels = layout.replace('slideLayouts/', 'slideLayouts/_rels/') + '.rels'
+                if lay_rels in names:
+                    mm = re.search(r'Target="\.\./(slideMasters/slideMaster\d+\.xml)"',
+                                   src.read(lay_rels).decode())
+                    if mm:
+                        chain.append('ppt/' + mm.group(1))
+        if not chain:
+            chain = [n for n in names if re.match(r'ppt/slideMasters/slideMaster\d+\.xml$', n)]
+        for n in chain:
+            xml = src.read(n).decode()
+            for sp in re.findall(r'<p:sp>.*?</p:sp>', xml, re.S):
+                if 'type="title"' not in sp:
+                    continue
+                if geom is None:
+                    off = re.search(r'<a:off x="(-?\d+)" y="(-?\d+)"', sp)
+                    ext = re.search(r'<a:ext cx="(\d+)" cy="(\d+)"', sp)
+                    if off and ext:
+                        geom = (int(off.group(1)), int(off.group(2)),
+                                int(ext.group(1)), int(ext.group(2)))
+                if sz is None:
+                    ms = re.search(r'sz="(\d+)"', sp)
+                    if ms:
+                        sz = int(ms.group(1))
+                break
+            if sz is None and 'slideMaster' in n:
+                t = re.search(r'<p:titleStyle>(.*?)</p:titleStyle>', xml, re.S)
+                if t:
+                    ms = re.search(r'sz="(\d+)"', t.group(1))
+                    if ms:
+                        sz = int(ms.group(1))
+            if geom and sz:
+                break
+    except Exception as e:
+        log.warning('title geom parse failed: %s', e)
+    if geom is None:
+        geom = (0, int(cy * 0.042), cx, int(cy * 0.395))
+    if sz is None:
+        sz = 6000
+    return geom, sz
+
+
+def _two_col_shapes_xml(slide, title_geom, title_sz):
+    """Two half-width *title placeholders*: they inherit exactly the same style
+    pipeline (字級、自動縮放、字距、描邊…) as the single-column title, so every
+    renderer (PowerPoint / Keynote / QuickLook) treats them identically."""
+    tx, ty, tw, th = title_geom
+    half = tw // 2
+
+    def box(shape_id, name, x, w, lines, extra=''):
+        paras = ''.join(_line_para_xml(l) for l in lines) + extra
+        if not paras:
+            paras = _line_para_xml('')
+        return (f'<p:sp><p:nvSpPr><p:cNvPr id="{shape_id}" name="{name}"/>'
+                f'<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>'
+                f'<p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+                f'<p:spPr><a:xfrm><a:off x="{x}" y="{ty}"/><a:ext cx="{w}" cy="{th}"/></a:xfrm></p:spPr>'
+                f'<p:txBody><a:bodyPr/><a:lstStyle/>{paras}</p:txBody></p:sp>')
+
+    extra = ''
+    if slide.get('merged_repeat', 1) > 1:
+        rpt_run = _run_xml('(x{})'.format(slide['merged_repeat']), 'FFFF00')
+        extra = f'<a:p><a:pPr marR="0" rtl="0"/>{rpt_run}</a:p>'
+    left = box(2, 'ColLeft', tx, half, slide.get('lines') or [], extra)
+    right = box(3, 'ColRight', tx + half, tw - half, slide.get('lines2') or [])
+    return left + right
+
+
+def build_slide_xml(slide, bg_color=None, sld_size=(12192000, 6858000), title_geom=None, title_sz=None):
     bg = f'<p:bg><p:bgPr><a:solidFill><a:srgbClr val="{bg_color}"/></a:solidFill></p:bgPr></p:bg>' if bg_color else ''
     shapes = ""
     if not slide['blank']:
-        paras = []
-        for l in slide['lines']:
-            color = "FFFFFF" if re.search(r'[（\(]?(男生|女生|男|女)[）\)]?', l) else "FFFF00"
-            paras.append(f'<a:p><a:pPr marR="0" rtl="0"/><a:r><a:rPr lang="zh-TW" b="1"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:latin typeface="GenSenRounded2TW-B"/><a:ea typeface="GenSenRounded2TW-B"/></a:rPr><a:t>{_esc(l)}</a:t></a:r></a:p>')
-        if slide.get('merged_repeat', 1) > 1:
-            paras.append(f'<a:p><a:pPr marR="0" rtl="0"/><a:r><a:rPr lang="zh-TW" b="1"><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:latin typeface="GenSenRounded2TW-B"/><a:ea typeface="GenSenRounded2TW-B"/></a:rPr><a:t>(x{slide["merged_repeat"]})</a:t></a:r></a:p>')
-        shapes = f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>{" ".join(paras)}</p:txBody></p:sp>'
+        if slide.get('lines2') is not None:
+            cx, cy = sld_size
+            geom = title_geom or (0, int(cy * 0.042), cx, int(cy * 0.395))
+            shapes = _two_col_shapes_xml(slide, geom, title_sz or 6000)
+        else:
+            paras = [_line_para_xml(l) for l in slide['lines']]
+            if slide.get('merged_repeat', 1) > 1:
+                rpt_run = _run_xml('(x{})'.format(slide['merged_repeat']), 'FFFF00')
+                paras.append(f'<a:p><a:pPr marR="0" rtl="0"/>{rpt_run}</a:p>')
+            shapes = f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>{" ".join(paras)}</p:txBody></p:sp>'
     return f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>{bg}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>{shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
 
 def _esc(t): return t.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;')
@@ -643,7 +791,10 @@ def export_docx_route():
         if s.get('title'): doc.add_paragraph(s['title'])
         for sec in s['sections_list']:
             doc.add_paragraph(f"({sec['label']})")
-            for l in sec['lines']: doc.add_paragraph(l)
+            for l in sec['lines']:
+                if isinstance(l, dict):
+                    l = ''.join(r.get('text', '') for r in l.get('runs', []))
+                doc.add_paragraph(l)
         doc.add_paragraph('==============================')
         doc.add_paragraph(s['order_line'])
     buf = io.BytesIO(); doc.save(buf)

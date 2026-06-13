@@ -7,6 +7,16 @@ let originalFiles = [];
 let draggedIndex = -1;
 let uploadedTemplateId = null;
 let currentAiController = null;  // AbortController for in-flight AI analysis
+let lastRegenKey = null;  // 上次展開投影片時的來源快照（用來判斷是否需要自動重新產生）
+
+/** 來源（歌名/段落/順序公式）的快照字串，用來偵測 Stage 2 是否有編輯 */
+function songsKey() {
+    return JSON.stringify(songs.map(s => ({
+        t: s.title,
+        o: s.order_line,
+        sec: (s.sections_list || []).map(x => ({l: x.label, n: x.lines}))
+    })));
+}
 
 // DOM Elements
 let dropZone, fileInput, fileChosen, parseBtn, s1Status;
@@ -17,6 +27,12 @@ let dropZone, fileInput, fileChosen, parseBtn, s1Status;
 document.addEventListener('DOMContentLoaded', () => {
     console.log('DOM Content Loaded. Initializing app...');
     initStage1();
+
+    // 常駐色票工具列（第 2、3 階段預覽區上方）
+    ['paletteBar2a', 'paletteBar2b'].forEach(id => {
+        const mount = document.getElementById(id);
+        if (mount) mount.appendChild(buildPaletteBar());
+    });
 
     // 設定初始歷史狀態，讓上一頁可以回到 Stage 1 而不是離開網頁
     history.replaceState({stage: 1}, '');
@@ -128,6 +144,7 @@ function initStage1() {
                 // ── 成功 ──
                 songs = data.songs;
                 slides = data.slides;
+                lastRegenKey = songsKey();  // 剛解析的 slides 已對應 songs，避免進 Stage 3 又多跑一次
                 if (!data.parse_errors || data.parse_errors.length === 0) {
                     showParseStatus('', '');
                 }
@@ -251,6 +268,116 @@ function showParseError(errorMsg, aiAnalysis, showAiBlock = false) {
 // ═══════════════════════════════════════════════
 function esc(s) {
     return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ── 歌詞行顏色（rich text runs）helpers ──
+// 一行歌詞可以是純字串（預設黃色，含男/女提示自動白色），
+// 或編輯器產生的 {runs:[{text,color}]}（使用者自訂顏色）
+const DEFAULT_COLOR = '#FFFF00';
+const COLOR_SWATCHES = [
+    {c:'#FFFF00', name:'黃（預設）'},
+    {c:'#FFFFFF', name:'白'},
+    {c:'#FF6B6B', name:'紅'},
+    {c:'#74C0FC', name:'藍'},
+    {c:'#69DB7C', name:'綠'},
+    {c:'#FFA94D', name:'橘'},
+];
+
+function isRichLine(l) {
+    return l !== null && typeof l === 'object' && Array.isArray(l.runs);
+}
+function lineRuns(l) {
+    if (isRichLine(l)) return l.runs;
+    const str = String(l == null ? '' : l);
+    const color = str.match(/[（\(]?(男生|女生|男|女)[）\)]?/) ? '#FFFFFF' : DEFAULT_COLOR;
+    return [{text: str, color}];
+}
+function lineHtml(l) {
+    return lineRuns(l).map(r =>
+        `<span style="color:${esc(r.color || DEFAULT_COLOR)}">${esc(r.text)}</span>`
+    ).join('');
+}
+function rgbToHex(c) {
+    if (!c) return null;
+    c = c.trim();
+    if (c.startsWith('#')) {
+        return c.length === 4
+            ? ('#' + [...c.slice(1)].map(x => x + x).join('')).toUpperCase()
+            : c.toUpperCase();
+    }
+    const m = c.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/);
+    if (!m) return null;
+    return '#' + [m[1], m[2], m[3]].map(n => (+n).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+function lineText(l) {
+    return isRichLine(l) ? l.runs.map(r => r.text).join('') : String(l == null ? '' : l);
+}
+function splitRunsBy(runs, re) {
+    const parts = [[]];
+    runs.forEach(r => {
+        String(r.text).split(re).forEach((c, ci) => {
+            if (ci > 0) parts.push([]);
+            if (c) parts[parts.length - 1].push({text: c, color: r.color || DEFAULT_COLOR});
+        });
+    });
+    return parts;
+}
+/** 把一行段落歌詞切成欄（|| 分欄），每欄再切成投影片內的多行（| 分行），保留顏色 */
+function splitLineToCols(l) {
+    if (!isRichLine(l)) {
+        return String(l == null ? '' : l).split(/[|｜]{2}/).map(colStr =>
+            colStr.split(/[|｜]/).map(p => p.trim()).filter(p => p)
+        );
+    }
+    return splitRunsBy(l.runs, /[|｜]{2}/).map(colRuns =>
+        splitRunsBy(colRuns, /[|｜]/)
+            .map(runs => ({runs}))
+            .filter(p => p.runs.map(r => r.text).join('').trim())
+    );
+}
+/** 把多行（行間補 |）合併回一行段落歌詞 */
+function joinSlideLines(lines) {
+    const runs = [];
+    lines.forEach((l, i) => {
+        if (i > 0) runs.push({text: '|', color: DEFAULT_COLOR});
+        lineRuns(l).forEach(r => {
+            const last = runs[runs.length - 1];
+            const color = r.color || DEFAULT_COLOR;
+            if (last && last.color === color) last.text += r.text;
+            else runs.push({text: r.text, color});
+        });
+    });
+    return {runs};
+}
+/** 比較投影片內容是否相同（純字串行先正規化成 runs 再比） */
+function slideColsEqual(s, newL, newL2) {
+    const norm = lines => (lines || []).map(l => ({runs: lineRuns(l)}));
+    const oldL = s.blank ? [] : s.lines;
+    return JSON.stringify([norm(oldL), s.lines2 ? norm(s.lines2) : (s.lines2 || null)])
+        === JSON.stringify([norm(newL), newL2 ? norm(newL2) : (newL2 || null)]);
+}
+/** 分兩欄：把現有的行對半分（前半左欄、後半右欄） */
+function splitLinesHalf(lines) {
+    const mid = Math.ceil((lines || []).length / 2);
+    return [(lines || []).slice(0, mid), (lines || []).slice(mid)];
+}
+/** 把多欄合併回一行段落歌詞（欄間補 ||） */
+function joinCols(cols) {
+    const runs = [];
+    cols.forEach((colLines, i) => {
+        if (i > 0) runs.push({text: '||', color: DEFAULT_COLOR});
+        joinSlideLines(colLines).runs.forEach(r => runs.push(r));
+    });
+    return {runs};
+}
+/** textarea 改字後，盡量保留同文字行原本的顏色 */
+function syncLines(oldLines, newTexts) {
+    const pool = [...oldLines];
+    return newTexts.map(t => {
+        const idx = pool.findIndex(o => isRichLine(o) && lineText(o) === t);
+        if (idx !== -1) return pool.splice(idx, 1)[0];
+        return t;
+    });
 }
 
 // ── 全形/半形 helpers ──
@@ -440,8 +567,14 @@ function goStageInternal(n) {
         }
     } else if (n === 3) {
         renderSourcePanel2b();
-        renderFullPreview();
         checkOrderWarning();
+        // 若 Stage 2 編輯過（來源快照改變）或還沒有投影片，進來就自動重新產生，
+        // 不用再手動點「重新產生」；只是來回切換沒改東西就保留現狀（含直接編輯）
+        if (slides.length === 0 || songsKey() !== lastRegenKey) {
+            doRegenerate();
+        } else {
+            renderFullPreview();
+        }
     } else if (n === 4) {
         const info = document.getElementById('dlInfo');
         if (info) info.textContent = `共 ${slides.length} 張投影片`;
@@ -506,6 +639,7 @@ async function doRegenerate() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '錯誤');
         slides = data.slides;
+        lastRegenKey = songsKey();  // 記住此次展開對應的來源
         renderFullPreview();
         const hint = document.getElementById('regenHint');
         if (hint) hint.textContent = `已重新展開 ${slides.length} 張投影片`;
@@ -661,11 +795,12 @@ function buildSecBlock(si, seci, sec) {
     ta.dataset.seci = seci;
     ta.dataset.field = 'lines';
     ta.placeholder = '每行一句歌詞';
-    ta.value = sec.lines.join('\n');
-    
+    ta.value = sec.lines.map(lineText).join('\n');
+
     ta.addEventListener('focus', () => renderSectionPreview(si, seci));
     ta.addEventListener('input', () => {
-        sec.lines = ta.value.split('\n').map(l=>l.trim()).filter(l=>l);
+        const texts = ta.value.split('\n').map(l=>l.trim()).filter(l=>l);
+        sec.lines = syncLines(sec.lines, texts);
         renderSectionPreview(si, seci);
     });
 
@@ -709,7 +844,7 @@ function renderSourcePanel2b() {
         const lyricsBlock = document.createElement('div');
         let html = '';
         song.sections_list.forEach(sec => {
-            const inlineText = sec.lines.join(' / ');
+            const inlineText = sec.lines.map(lineText).join(' / ');
             html += `<div style="margin-bottom:6px; font-size:0.85rem; color:#ccc; line-height:1.4;">
                        <strong style="color:#a896ff; display:inline-block; width:30px;">(${esc(sec.label)})</strong>
                        ${esc(inlineText)}
@@ -748,7 +883,11 @@ function collectSongsFromDOM() {
     });
     document.querySelectorAll('textarea[data-field="lines"]').forEach(el => {
         const si = +el.dataset.si, seci = +el.dataset.seci;
-        if (songs[si] && songs[si].sections_list[seci]) songs[si].sections_list[seci].lines = el.value.split('\n').map(l => l.trim()).filter(l => l);
+        if (songs[si] && songs[si].sections_list[seci]) {
+            const sec = songs[si].sections_list[seci];
+            const texts = el.value.split('\n').map(l => l.trim()).filter(l => l);
+            sec.lines = syncLines(sec.lines, texts);
+        }
     });
     document.querySelectorAll('textarea[data-field="order_line"]').forEach(el => {
         const si = +el.dataset.si;
@@ -756,20 +895,185 @@ function collectSongsFromDOM() {
     });
 }
 
+// ═══════════════════════════════════════════════
+//  Inline editable slide card（直接在投影片上改字、選字變色、分兩欄）
+// ═══════════════════════════════════════════════
+function colHtmlLines(lines) {
+    const html = (lines || []).map(l => `<div class="slide-line">${lineHtml(l)}</div>`).join('');
+    return html || '<div class="slide-line"><br></div>';
+}
+
+/**
+ * 建立可直接編輯的投影片卡片。
+ * handlers: { onChange(cols), onToggleCols(), onBlur() }
+ * cols = 解析自 DOM 的欄陣列，每欄是 {runs}[] 行陣列
+ */
+function buildSlideCard(s, handlers) {
+    const outer = document.createElement('div');
+    outer.className = 'ppt-outer';
+    const inner = document.createElement('div');
+    inner.className = 'ppt-inner editable' + (s.blank ? ' blank-inner' : '');
+
+    const isTwoCol = !!s.lines2;
+    const colDiv = (lines, ci) =>
+        `<div class="slide-text slide-col" contenteditable="true" spellcheck="false" data-col="${ci}">${colHtmlLines(lines)}</div>`;
+    let body = isTwoCol
+        ? `<div class="slide-cols">${colDiv(s.lines, 0)}${colDiv(s.lines2, 1)}</div>`
+        : colDiv(s.lines, 0);
+
+    const repeat = s.merged_repeat || 1;
+    const rptHtml = (!s.blank && repeat > 1) ? `<div class="slide-repeat">(x${repeat})</div>` : '';
+    const blankHtml = `<div class="slide-blank-label blank-overlay">空白${s.blank && repeat > 1 ? ` (x${repeat})` : ''}</div>`;
+    inner.innerHTML = blankHtml + body + rptHtml;
+    outer.appendChild(inner);
+
+    const readCols = () => [...inner.querySelectorAll('.slide-text')].map(c => parseEditorLines(c));
+    const syncData = () => {
+        // 重繪中移除舊卡片時 Chrome 會同步觸發 focusout（元素當下仍 connected），
+        // 不能讓舊 DOM 把剛寫入的新資料蓋掉
+        if (!outer.isConnected || slideRerendering) return;
+        const cols = readCols();
+        inner.classList.toggle('blank-inner', !cols.some(c => c.length));
+        handlers.onChange(cols);
+    };
+
+    // 給常駐色票列（palette bar）使用
+    outer._ctx = { syncData, onToggleCols: handlers.onToggleCols };
+
+    inner.addEventListener('input', syncData);
+    inner.addEventListener('paste', e => {
+        e.preventDefault();
+        const t = (e.clipboardData || window.clipboardData).getData('text/plain');
+        document.execCommand('insertText', false, t);
+    });
+    outer.addEventListener('focusin', () => {
+        outer.classList.add('editing');
+        setActiveCard(outer);
+    });
+    outer.addEventListener('focusout', (e) => {
+        if (outer.contains(e.relatedTarget)) return;
+        outer.classList.remove('editing');
+        syncData();
+        if (handlers.onBlur) handlers.onBlur();
+    });
+
+    return outer;
+}
+
+// ═══════════════════════════════════════════════
+//  常駐色票工具列（preview 區上方，一直看得到）
+// ═══════════════════════════════════════════════
+let activeSel = null;   // {outer, colEl, range} 最後一次在投影片內的游標/選取
+let slideRerendering = false;   // 重繪 grid 期間，忽略舊卡片殘留的同步事件
+
+function setActiveCard(outer) {
+    if (activeSel && activeSel.outer === outer) return;
+    activeSel = {outer, colEl: outer.querySelector('.slide-text'), range: null};
+}
+
+// 隨時記住投影片內的選取範圍（點色票時還原用）
+document.addEventListener('selectionchange', () => {
+    const sel = window.getSelection();
+    if (!sel.rangeCount) return;
+    let n = sel.anchorNode;
+    if (n && n.nodeType !== 1) n = n.parentNode;
+    const colEl = n && n.closest ? n.closest('.slide-text[contenteditable]') : null;
+    if (!colEl) return;
+    activeSel = {outer: colEl.closest('.ppt-outer'), colEl, range: sel.getRangeAt(0).cloneRange()};
+});
+
+function applyColorToActive(color) {
+    if (!activeSel || !document.contains(activeSel.colEl)) {
+        pbFlashAll('請先點選投影片上的文字');
+        return;
+    }
+    const sel = window.getSelection();
+    // 目前選取不在那張投影片裡 → 還原記住的選取
+    let inCard = false;
+    if (sel.rangeCount) {
+        let n = sel.anchorNode;
+        if (n && n.nodeType !== 1) n = n.parentNode;
+        inCard = !!(n && n.closest && n.closest('.slide-text[contenteditable]') === activeSel.colEl);
+    }
+    if (!inCard) {
+        if (!activeSel.range) { pbFlashAll('請先點選投影片上的文字'); return; }
+        sel.removeAllRanges();
+        sel.addRange(activeSel.range);
+    }
+    // 沒選取文字 → 游標所在整行變色
+    if (sel.isCollapsed) {
+        let node = sel.anchorNode;
+        while (node && node.parentNode !== activeSel.colEl) node = node.parentNode;
+        if (node) {
+            const r = document.createRange();
+            r.selectNodeContents(node);
+            sel.removeAllRanges();
+            sel.addRange(r);
+        }
+    }
+    document.execCommand('styleWithCSS', false, true);
+    document.execCommand('foreColor', false, color);
+    if (activeSel.outer && activeSel.outer._ctx) activeSel.outer._ctx.syncData();
+}
+
+function buildPaletteBar() {
+    const bar = document.createElement('div');
+    bar.className = 'palette-bar';
+    bar.innerHTML = `<span class="pb-label">🎨 文字顏色</span>`
+      + COLOR_SWATCHES.map(sw =>
+          `<button class="pb-swatch" data-color="${sw.c}" title="${sw.name}" style="background:${sw.c}"></button>`).join('')
+      + `<label class="pb-custom" title="自訂顏色"><input type="color" value="#FF8800">＋</label>`
+      + `<span class="pb-sep"></span>`
+      + `<button class="pb-colsplit">⫼ 分兩欄 / 單欄</button>`
+      + `<span class="pb-hint">點投影片上的字再點顏色（選取＝只變選到的字，不選＝整行變色）</span>`;
+
+    // mousedown 不搶走投影片上的文字選取
+    bar.addEventListener('mousedown', e => { if (e.target.tagName !== 'INPUT') e.preventDefault(); });
+
+    bar.querySelectorAll('.pb-swatch').forEach(b =>
+        b.addEventListener('click', () => applyColorToActive(b.dataset.color)));
+    const picker = bar.querySelector('.pb-custom input');
+    picker.addEventListener('input', () => applyColorToActive(picker.value));
+    bar.querySelector('.pb-colsplit').addEventListener('click', () => {
+        if (activeSel && activeSel.outer && document.contains(activeSel.outer) && activeSel.outer._ctx) {
+            activeSel.outer._ctx.onToggleCols();
+        } else {
+            pbFlashAll('請先點選一張投影片');
+        }
+    });
+    return bar;
+}
+
+function pbFlashAll(msg) {
+    document.querySelectorAll('.palette-bar .pb-hint').forEach(h => {
+        if (!h.dataset.orig) h.dataset.orig = h.textContent;
+        h.textContent = '⚠️ ' + msg;
+        h.classList.add('pb-hint-warn');
+        clearTimeout(h._t);
+        h._t = setTimeout(() => {
+            h.textContent = h.dataset.orig;
+            h.classList.remove('pb-hint-warn');
+        }, 2000);
+    });
+}
+
 function renderSectionPreview(si, seci) {
     const grid = document.getElementById('slideGrid2a');
     if (!grid) return;
+    slideRerendering = true;
     grid.innerHTML = '';
     const sec = songs[si].sections_list[seci];
     const header = document.getElementById('previewHeader2a');
-    if (header) header.textContent = `第${si+1}首 - (${sec.label}) 即時預覽`;
-    
+    if (header) header.innerHTML = `第${si+1}首 - (${esc(sec.label)}) 即時預覽 <span style="color:#9d7dea">— 點投影片直接改字，選字後點色票變色</span>`;
+
     let tempSlides = [];
-    sec.lines.forEach(line => {
-        const parts = line.split(/[|｜]/).map(p=>p.trim()).filter(p=>p);
-        if(parts.length) tempSlides.push({lines: parts, blank: false});
+    sec.lines.forEach((line, lineIdx) => {
+        const cols = splitLineToCols(line);
+        const lines0 = cols[0] || [];
+        const lines2 = cols.length > 1 ? (cols[1] || []) : null;
+        if (lines0.length || lines2 !== null) tempSlides.push({lines: lines0, lines2, blank: false, lineIdx});
     });
-    if(tempSlides.length===0) tempSlides.push({lines:[], blank:true});
+    if(tempSlides.length===0) tempSlides.push({lines:[], lines2:null, blank:true, lineIdx:-1});
 
     tempSlides.forEach((s, i) => {
         const wrap = document.createElement('div');
@@ -778,43 +1082,64 @@ function renderSectionPreview(si, seci) {
         numLabel.className = 'slide-num-label';
         numLabel.textContent = i + 1;
 
-        const outer = document.createElement('div');
-        outer.className = 'ppt-outer';
-        const inner = document.createElement('div');
-        inner.className = s.blank ? 'ppt-inner blank-inner' : 'ppt-inner';
+        const outer = buildSlideCard(s, {
+            onChange: (cols) => {
+                const hasText = cols.some(c => c.length);
+                if (s.lineIdx < 0) {
+                    if (!hasText) return;
+                    s.lineIdx = sec.lines.length;
+                    sec.lines.push(joinCols(cols));
+                } else {
+                    sec.lines[s.lineIdx] = joinCols(cols);
+                }
+            },
+            onToggleCols: () => {
+                let cols = s.lineIdx >= 0 ? splitLineToCols(sec.lines[s.lineIdx]) : [[]];
+                if (cols.length > 1) cols = [cols.flat()];        // 併回單欄
+                else cols = splitLinesHalf(cols[0]);              // 自動分配：前半左欄、後半右欄
+                const joined = joinCols(cols);
+                if (s.lineIdx < 0) sec.lines.push(joined);
+                else sec.lines[s.lineIdx] = joined;
+                renderSourcePanel2a();
+                renderSectionPreview(si, seci);
+            },
+            onBlur: () => renderSourcePanel2a()   // 左側 textarea 同步文字
+        });
 
-        if (s.blank) {
-            const rpt = (s.merged_repeat || 1) > 1 ? ` (x${s.merged_repeat})` : '';
-            inner.innerHTML = `<div class="slide-blank-label">空白${rpt}</div>`;
-        } else {
-            const lines = (s.lines||[]).map(l => {
-                const colorStyle = l.match(/[（\(]?(男生|女生|男|女)[）\)]?/) ? 'color: #FFFFFF;' : '';
-                return `<div class="slide-line" style="${colorStyle}">${esc(l)}</div>`;
-            }).join('');
-            inner.innerHTML = `<div class="slide-text">${lines}</div>`;
-        }
-        outer.appendChild(inner);
         wrap.appendChild(numLabel);
         wrap.appendChild(outer);
         grid.appendChild(wrap);
     });
+    slideRerendering = false;
+    fitStage2Thumbs();
 }
+
+/** 第 2 階段投影片寬度自適應欄寬，依實際寬度縮放內層（960×540 → 欄寬） */
+function fitStage2Thumbs() {
+    document.querySelectorAll('#slideGrid2a .ppt-outer').forEach(o => {
+        const inner = o.querySelector('.ppt-inner');
+        if (inner && o.clientWidth) inner.style.transform = `scale(${o.clientWidth / 960})`;
+    });
+}
+// 視窗縮放時重新計算（避免換行後比例跑掉）
+window.addEventListener('resize', fitStage2Thumbs);
 
 function renderFullPreview() {
     const countBadge = document.getElementById('slideCountBadge');
     if (countBadge) countBadge.textContent = slides.length + ' 張';
     const header = document.getElementById('previewHeader2b');
     if (header) header.textContent = `投影片總覽 — 共 ${slides.length} 張`;
-    
+
     const grid = document.getElementById('slideGrid2b');
     if (!grid) return;
+    slideRerendering = true;
     grid.innerHTML = '';
 
     slides.forEach((s, i) => {
         const wrap = document.createElement('div');
         wrap.className = s.edited ? 'slide-thumb-wrap modified' : 'slide-thumb-wrap';
-        wrap.draggable = true;
 
+        // 拖曳排序改用編號列當把手，避免跟投影片上的文字選取衝突
         wrap.addEventListener('dragstart', (e) => {
             draggedIndex = i;
             wrap.classList.add('dragging');
@@ -823,6 +1148,7 @@ function renderFullPreview() {
         wrap.addEventListener('dragend', () => {
             wrap.classList.remove('dragging');
             wrap.style.opacity='1';
+            wrap.draggable = false;
             draggedIndex = -1;
         });
         wrap.addEventListener('dragover', e => e.preventDefault());
@@ -835,19 +1161,40 @@ function renderFullPreview() {
         });
 
         const numLabel = document.createElement('div');
-        numLabel.className = 'slide-num-label';
+        numLabel.className = 'slide-num-label drag-handle';
+        numLabel.title = '拖曳此處可排序';
         if (s.edited) {
-            numLabel.innerHTML = `${i + 1} <span class="slide-edited-label">(已手動修改)</span> <button class="slide-reset-btn" onclick="event.stopPropagation();resetSlide(${i})" title="重置為段落內容">↺ 重置</button>`;
+            numLabel.innerHTML = `⠿ ${i + 1} <span class="slide-edited-label">(已手動修改)</span> <button class="slide-reset-btn" onclick="event.stopPropagation();resetSlide(${i})" title="重置為段落內容">↺ 重置</button>`;
         } else {
-            numLabel.textContent = i + 1;
+            numLabel.textContent = `⠿ ${i + 1}`;
         }
+        numLabel.addEventListener('mousedown', () => { wrap.draggable = true; });
+        numLabel.addEventListener('mouseup', () => { wrap.draggable = false; });
 
-        const outer = document.createElement('div');
-        outer.className = 'ppt-outer';
+        const outer = buildSlideCard(s, {
+            onChange: (cols) => {
+                const newL = cols[0] || [];
+                const newL2 = cols.length > 1 ? cols[1] : null;
+                if (slideColsEqual(s, newL, newL2)) return;  // 只點進去沒改 → 不標記
+                s.lines = newL;
+                s.lines2 = newL2;
+                s.blank = !newL.length && !(newL2 || []).length;
+                s.edited = true;
+            },
+            onToggleCols: () => {
+                if (s.lines2) {
+                    s.lines = (s.lines || []).concat(s.lines2);   // 併回單欄
+                    s.lines2 = null;
+                } else {
+                    const [a, b] = splitLinesHalf(s.lines);       // 自動分配：前半左欄、後半右欄
+                    s.lines = a;
+                    s.lines2 = b;
+                }
+                s.edited = true;
+                renderFullPreview();
+            }
+        });
 
-        const inner = document.createElement('div');
-        inner.className = s.blank ? 'ppt-inner blank-inner editable' : 'ppt-inner editable';
-        
         const delBtn = document.createElement('button');
         delBtn.className = 'slide-delete-btn';
         delBtn.textContent = '✕';
@@ -856,50 +1203,61 @@ function renderFullPreview() {
             slides.splice(i, 1);
             renderFullPreview();
         };
-
-        if (s.blank) {
-            const rpt = (s.merged_repeat || 1) > 1 ? ` (x${s.merged_repeat})` : '';
-            inner.innerHTML = `<div class="slide-blank-label">空白${rpt}</div>`;
-        } else {
-            const lines = (s.lines||[]).map(l => {
-                const colorStyle = l.match(/[（\(]?(男生|女生|男|女)[）\)]?/) ? 'color: #FFFFFF;' : '';
-                return `<div class="slide-line" style="${colorStyle}">${esc(l)}</div>`;
-            }).join('');
-            const repeat = s.merged_repeat || 1;
-            const rpt = repeat > 1 ? `<div class="slide-repeat">(x${repeat})</div>` : '';
-            inner.innerHTML = `<div class="slide-text">${lines}</div>${rpt}`;
-        }
-
-        inner.ondblclick = () => {
-            const ta = document.createElement('textarea');
-            ta.className = 'slide-edit-input';
-            ta.value = s.blank ? '' : (s.lines||[]).join('\n');
-            inner.innerHTML = '';
-            inner.appendChild(ta);
-            ta.focus();
-            
-            const saveFn = () => {
-                const val = ta.value.trim();
-                if(val === '') {
-                    s.blank = true;
-                    s.lines = [];
-                } else {
-                    s.blank = false;
-                    s.lines = val.split('\n').map(l=>l.trim()).filter(l=>l);
-                }
-                s.edited = true;
-                renderFullPreview();
-            };
-            ta.onblur = saveFn;
-            ta.onkeydown = (e) => { if (e.key === 'Enter' && e.shiftKey === false) { e.preventDefault(); ta.blur(); } };
-        };
-
         outer.appendChild(delBtn);
-        outer.appendChild(inner);
+
         wrap.appendChild(numLabel);
         wrap.appendChild(outer);
         grid.appendChild(wrap);
     });
+    slideRerendering = false;
+}
+
+/** 把 contenteditable 的 DOM 解析回 [{runs:[{text,color}]}] */
+function parseEditorLines(content) {
+    const lines = [];
+
+    const collectRuns = (node, inherited, runs) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+            const text = node.textContent.replace(/\u00a0/g, ' ');
+            if (text) runs.push({text, color: inherited});
+            return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE || node.tagName === 'BR') return;
+        let color = inherited;
+        const styleC = node.style ? node.style.color : '';
+        const attrC = node.tagName === 'FONT' ? node.getAttribute('color') : null;
+        const hex = rgbToHex(styleC || attrC || '');
+        if (hex) color = hex;
+        node.childNodes.forEach(ch => collectRuns(ch, color, runs));
+    };
+
+    const pushLine = (nodes) => {
+        let runs = [];
+        nodes.forEach(n => collectRuns(n, DEFAULT_COLOR, runs));
+        // 合併相鄰同色片段
+        const merged = [];
+        runs.forEach(r => {
+            const last = merged[merged.length - 1];
+            if (last && last.color === r.color) last.text += r.text;
+            else merged.push({text: r.text, color: r.color});
+        });
+        if (merged.map(r => r.text).join('').trim()) lines.push({runs: merged});
+    };
+
+    // 頂層 div/p 各算一行；零散的 inline 節點累積成一行
+    let loose = [];
+    content.childNodes.forEach(n => {
+        const isBlock = n.nodeType === Node.ELEMENT_NODE && /^(DIV|P)$/.test(n.tagName);
+        const isBr = n.nodeType === Node.ELEMENT_NODE && n.tagName === 'BR';
+        if (isBlock || isBr) {
+            if (loose.length) { pushLine(loose); loose = []; }
+            if (isBlock) pushLine([n]);
+        } else {
+            loose.push(n);
+        }
+    });
+    if (loose.length) pushLine(loose);
+    return lines;
 }
 
 // ═══════════════════════════════════════════════
