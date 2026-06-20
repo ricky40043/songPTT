@@ -12,3 +12,4 @@ ENV/
 *.doc
 *.docx
 !template.pptx
+data/
