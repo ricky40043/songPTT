@@ -22,6 +22,19 @@ logging.basicConfig(
 )
 log = logging.getLogger('song-ppt')
 
+# ─────────────────────────── 使用紀錄 DB ──────────────────────────────
+import time
+import usage_db
+DATA_DIR = os.getenv('DATA_DIR', os.path.join(os.path.dirname(__file__), 'data'))
+usage_db.init_db(os.path.join(DATA_DIR, 'usage.db'))
+ADMIN_TOKEN = os.getenv('ADMIN_TOKEN', '')
+
+def client_ip():
+    """取真實使用者 IP（經 cloudflare / proxy）。"""
+    return (request.headers.get('CF-Connecting-IP')
+            or request.headers.get('X-Forwarded-For', '').split(',')[0].strip()
+            or request.remote_addr or '')
+
 # ─────────────────────────── AI Error Analysis ──────────────────────
 OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', 'YOUR_API_KEY_HERE')
 OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'deepseek/deepseek-v4-flash')
@@ -86,6 +99,35 @@ def analyze_error_with_ai(error_message, file_content, rules):
 app = Flask(__name__)
 TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), 'template.pptx')
 TEMPLATE_LIME_PATH = os.path.join(os.path.dirname(__file__), 'template-lime.pptx')
+
+# ─────────────────────────── 後台：使用紀錄 ────────────────────────────
+def _admin_ok():
+    if not ADMIN_TOKEN:
+        return False
+    got = request.headers.get('X-Admin-Token') or request.args.get('token', '')
+    if not got:
+        a = request.headers.get('Authorization', '')
+        if a.startswith('Bearer '):
+            got = a[7:]
+    return got == ADMIN_TOKEN
+
+@app.route('/admin')
+def admin_page():
+    return send_file(os.path.join(os.path.dirname(__file__), 'admin.html'))
+
+@app.route('/api/admin/usage')
+def admin_usage():
+    if not _admin_ok():
+        return jsonify({'error': 'unauthorized'}), 401
+    limit = min(int(request.args.get('limit', 100)), 500)
+    offset = int(request.args.get('offset', 0))
+    return jsonify({'items': usage_db.list_usage(limit, offset), 'total': usage_db.count_usage()})
+
+@app.route('/api/admin/stats')
+def admin_stats():
+    if not _admin_ok():
+        return jsonify({'error': 'unauthorized'}), 401
+    return jsonify(usage_db.get_stats())
 
 # In-memory storage for user uploaded custom templates
 user_templates = {}
@@ -676,6 +718,7 @@ def index(): return render_template('index.html')
 
 @app.route('/parse', methods=['POST'])
 def parse_route():
+    t0 = time.time()
     f = request.files.get('file')
     if not f: return jsonify({'error': '未收到檔案'}), 400
 
@@ -689,6 +732,9 @@ def parse_route():
         if not songs_raw:
             raw_text = '\n'.join(lines)
             error_msg = '解析後未找到任何歌曲段落。可能是檔案格式不符、沒有段落標題（如 (A) 或 A:），或順序公式完全缺失。'
+            usage_db.log_usage(client_ip(), '/parse', summary=f.filename or '',
+                detail={'file': f.filename}, status='error', error=error_msg,
+                duration_ms=(time.time()-t0)*1000, user_agent=request.headers.get('User-Agent', ''))
             return jsonify({
                 'error': error_msg,
                 'file_content': raw_text[:2000]  # 供前端送 /analyze-error
@@ -698,11 +744,18 @@ def parse_route():
         for s in songs_raw:
             songs_fe.append({'title': s['title'], 'sections_list': [{'label': k, 'lines': v} for k, v in s['sections'].items()], 'order_line': s['order_line']})
         slides = _expand_songs_fe(songs_fe)
+        titles = '、'.join(s['title'] for s in songs_fe if s.get('title'))
+        usage_db.log_usage(client_ip(), '/parse', summary=titles,
+            detail={'num_songs': len(songs_fe), 'num_slides': len(slides), 'file': f.filename},
+            status='ok', duration_ms=(time.time()-t0)*1000, user_agent=request.headers.get('User-Agent', ''))
         return jsonify({'songs': songs_fe, 'slides': slides})
 
     except Exception as e:
         log.error(e, exc_info=True)
         error_msg = str(e)
+        usage_db.log_usage(client_ip(), '/parse', summary=(f.filename or ''),
+            detail={'file': f.filename}, status='error', error=error_msg,
+            duration_ms=(time.time()-t0)*1000, user_agent=request.headers.get('User-Agent', ''))
         # 立即回傳錯誤，附上純文字內容供前端送 AI 分析
         file_content_str = file_bytes.decode('utf-8', errors='ignore')[:2000] if file_bytes else ''
         return jsonify({
@@ -720,6 +773,7 @@ def analyze_error_route():
 
 @app.route('/parse-multiple', methods=['POST'])
 def parse_multiple_route():
+    t0 = time.time()
     files = request.files.getlist('files')
     all_songs, all_slides = [], []
     errors = []
@@ -748,6 +802,12 @@ def parse_multiple_route():
     resp = {'songs': all_songs, 'slides': all_slides}
     if errors:
         resp['parse_errors'] = errors
+    titles = '、'.join(s['title'] for s in all_songs if s.get('title'))
+    usage_db.log_usage(client_ip(), '/parse-multiple', summary=titles,
+        detail={'num_files': len(files), 'num_songs': len(all_songs), 'num_slides': len(all_slides), 'errors': errors},
+        status=('error' if errors and not all_songs else 'ok'),
+        error='；'.join(e['error'] for e in errors) if errors else '',
+        duration_ms=(time.time()-t0)*1000, user_agent=request.headers.get('User-Agent', ''))
     return jsonify(resp)
 
 def _expand_songs_fe(songs_fe):
@@ -768,6 +828,7 @@ def regenerate_route():
 
 @app.route('/convert-json', methods=['POST'])
 def convert_json_route():
+    t0 = time.time()
     try:
         data = request.json
         template = TEMPLATE_PATH
@@ -778,9 +839,15 @@ def convert_json_route():
                 with tempfile.NamedTemporaryFile(suffix='.pptx', delete=False) as tmp:
                     tmp.write(user_templates[tid]); template = tmp.name
         pptx = build_pptx(data['slides'], template)
+        usage_db.log_usage(client_ip(), '/convert-json（產出 PPT）',
+            summary='下載 PPTX', detail={'num_slides': len(data.get('slides', [])), 'template': data.get('template', 'default')},
+            status='ok', duration_ms=(time.time()-t0)*1000, user_agent=request.headers.get('User-Agent', ''))
         return send_file(io.BytesIO(pptx), mimetype='application/vnd.openxmlformats-officedocument.presentationml.presentation', as_attachment=True, download_name='output.pptx')
     except Exception as e:
         log.error(e, exc_info=True)
+        usage_db.log_usage(client_ip(), '/convert-json（產出 PPT）',
+            summary='產出 PPTX 失敗', status='error', error=str(e),
+            duration_ms=(time.time()-t0)*1000, user_agent=request.headers.get('User-Agent', ''))
         return jsonify({'error': str(e)}), 500
 
 @app.route('/export-docx', methods=['POST'])
