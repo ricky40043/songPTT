@@ -714,7 +714,11 @@ def _rewrite_ct(xml, old_slides, n):
 
 # ── Routes ──
 @app.route('/')
-def index(): return render_template('index.html')
+def index():
+    # admin-songptt 子網域：顯示後台
+    if request.host.startswith('admin'):
+        return send_file(os.path.join(os.path.dirname(__file__), 'admin.html'))
+    return render_template('index.html')
 
 @app.route('/parse', methods=['POST'])
 def parse_route():
