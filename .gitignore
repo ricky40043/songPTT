@@ -11,5 +11,6 @@ ENV/
 .claude/
 *.doc
 *.docx
+!範例檔案.docx
 !template.pptx
 data/

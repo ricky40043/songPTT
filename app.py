@@ -7,7 +7,7 @@ import subprocess
 import logging
 import uuid
 from lxml import etree
-from flask import Flask, request, send_file, render_template, jsonify
+from flask import Flask, request, send_file, render_template, jsonify, url_for
 from docx import Document
 import requests
 from dotenv import load_dotenv
@@ -129,8 +129,40 @@ def admin_stats():
         return jsonify({'error': 'unauthorized'}), 401
     return jsonify(usage_db.get_stats())
 
+# 版本號：每次發版手動 +1（顯示在首頁右下角，方便確認部署有沒有成功）
+APP_VERSION = "1.0.3"
+
 # In-memory storage for user uploaded custom templates
 user_templates = {}
+
+
+def versioned_url_for(endpoint, **values):
+    """url_for 的包裝：給靜態檔自動加上 ?v=<檔案修改時間>，
+    每次部署檔案變動 → 網址變動 → 瀏覽器/代理/CDN 都會抓新檔，不用清快取。"""
+    if endpoint == 'static':
+        filename = values.get('filename')
+        if filename:
+            fp = os.path.join(app.root_path, 'static', filename)
+            try:
+                values['v'] = int(os.stat(fp).st_mtime)
+            except OSError:
+                pass
+    return url_for(endpoint, **values)
+
+
+@app.context_processor
+def inject_template_globals():
+    # 覆寫模板裡的 url_for（自動帶版本號），並提供 app_version 顯示用
+    return {'url_for': versioned_url_for, 'app_version': APP_VERSION}
+
+
+@app.after_request
+def add_cache_headers(resp):
+    # HTML 不長快取（每次都重新驗證），確保使用者一進來就拿到最新頁面與最新的版本號網址
+    ctype = resp.headers.get('Content-Type', '')
+    if ctype.startswith('text/html'):
+        resp.headers['Cache-Control'] = 'no-cache'
+    return resp
 
 # ─────────────────────────── File reading ────────────────────────────
 
