@@ -7,9 +7,25 @@ on:
   workflow_dispatch:
 
 jobs:
-  deploy:
+  # 先跑檢查，綠了才部署（方案 A：私有 repo 免費也能用，不需分支保護）
+  test:
+    name: Backend (Flask)
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'   # 對齊 Dockerfile (python:3.9-slim)
+      - name: System deps for lxml
+        run: sudo apt-get update && sudo apt-get install -y libxml2-dev libxslt-dev
+      - name: Install deps
+        run: pip install -r requirements.txt
+      - name: Import smoke test (app loads)
+        run: python -c "import app"
 
+  deploy:
+    needs: test          # ← test 失敗就不部署，伺服器停在上一個好版本
+    runs-on: ubuntu-latest
     steps:
       - name: Connect to Tailscale
         uses: tailscale/github-action@v4
